@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import html
 import json
 import os
@@ -148,6 +149,7 @@ def ensure_backend_session(force_new: bool = False) -> bool:
         pass
     return False
 
+
 st.set_page_config(
     page_title="TYRION-2.0 | Industrial Intelligence Assistant",
     page_icon="🏭",
@@ -171,6 +173,79 @@ def check_backend_status(timeout_seconds: float | None = None) -> bool:
         return False
 
 
+SUPPORTED_TYPES = [
+    "pdf", "docx", "pptx", "txt", "md",
+    "csv", "xlsx", "png", "jpg", "jpeg",
+    "tiff", "tif", "bmp", "webp",
+]
+SUPPORTED_EXTENSIONS = {f".{ext}" for ext in SUPPORTED_TYPES}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
+CLIPBOARD_GENERIC_NAMES = {"image.png", "image.jpg", "image.jpeg", "image.webp"}
+
+
+def _validate_and_prepare_files(raw_files) -> tuple[list[tuple[str, bytes, str]], list[str]]:
+    """
+    Validate uploaded/dropped/pasted files against SUPPORTED_EXTENSIONS.
+    Assigns unique timestamped names to generic clipboard screenshots ('image.png').
+    Returns (valid_payloads, error_messages).
+    """
+    valid_payloads: list[tuple[str, bytes, str]] = []
+    errors: list[str] = []
+    ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+
+    for idx, uf in enumerate(raw_files or [], start=1):
+        orig_name = str(getattr(uf, "name", "") or "uploaded_file")
+        ext = Path(orig_name).suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            ext_label = ext or "no extension"
+            errors.append(f"`{orig_name}` ({ext_label} is not supported)")
+            continue
+
+        raw_bytes = uf.getvalue() if hasattr(uf, "getvalue") else uf.read()
+        if not raw_bytes:
+            errors.append(f"`{orig_name}` (empty file)")
+            continue
+
+        upload_name = orig_name
+        if orig_name.lower() in CLIPBOARD_GENERIC_NAMES:
+            upload_name = f"pasted_image_{ts_tag}_{idx}{ext}"
+
+        mime = getattr(uf, "type", None) or "application/octet-stream"
+        valid_payloads.append((upload_name, raw_bytes, mime))
+
+    return valid_payloads, errors
+
+
+def _upload_files_to_backend(payload_files: list[tuple[str, bytes, str]]) -> tuple[dict | None, str | None]:
+    """Upload validated files into the caller's isolated backend session."""
+    multipart_files = [("files", item) for item in payload_files]
+    try:
+        ensure_backend_session()
+        response = requests.post(
+            f"{API_URL}/upload",
+            files=multipart_files,
+            headers=_backend_headers(),
+            timeout=120,
+        )
+        if response.status_code == 401 and ensure_backend_session(force_new=True):
+            response = requests.post(
+                f"{API_URL}/upload",
+                files=multipart_files,
+                headers=_backend_headers(),
+                timeout=120,
+            )
+
+        if response.status_code == 200:
+            result = response.json()
+            st.session_state.last_upload_summary = result
+            return result, None
+        return None, response.text
+    except requests.exceptions.ConnectionError:
+        return None, "Cannot connect to backend server."
+    except Exception as e:
+        return None, f"Backend Error: {e}"
+
+
 def inject_auto_scroll():
     """Client-side auto-scroll injector and scroll-to-bottom event binder.
 
@@ -188,12 +263,11 @@ def inject_auto_scroll():
                     const doc = window.parent.document;
                     if (!doc) return;
 
-                    // 1. Scroll any chat container directly
+                    // Scroll ONLY the internal chat history containers (never the outer page)
                     const containers = doc.querySelectorAll(
                         '.st-key-chat_history_container, ' +
                         '[data-testid="stVerticalBlockBorderWrapper"]:has(.st-key-chat_history_container), ' +
-                        'div.st-key-chat_history_container, ' +
-                        '.st-key-chat_history_container [data-testid="stVerticalBlock"]'
+                        'div.st-key-chat_history_container'
                     );
                     containers.forEach(el => {
                         el.scrollTo({
@@ -201,15 +275,6 @@ def inject_auto_scroll():
                             behavior: smooth ? 'smooth' : 'auto'
                         });
                     });
-
-                    // 2. Scroll the bottom anchor element into view
-                    const anchor = doc.getElementById('chat-bottom-anchor');
-                    if (anchor) {
-                        anchor.scrollIntoView({
-                            behavior: smooth ? 'smooth' : 'auto',
-                            block: 'end'
-                        });
-                    }
                 } catch (e) {}
             }
 
@@ -315,6 +380,12 @@ if "messages" not in st.session_state:
 if "quick_prompt" not in st.session_state:
     st.session_state.quick_prompt = None
 
+if "processed_sidebar_files" not in st.session_state:
+    st.session_state.processed_sidebar_files = set()
+
+if "last_upload_summary" not in st.session_state:
+    st.session_state.last_upload_summary = None
+
 if is_online:
     ensure_backend_session()
 
@@ -325,9 +396,10 @@ def render_sidebar(is_online: bool) -> None:
 
     Renders each section exactly once in strict sequence:
     1. Project Branding (Title, description, developer card)
-    2. Upload & Ingest (File uploader, supported file types, upload button)
-    3. Knowledge Base Documents (Document listing, delete buttons, wipe button, empty state)
-    4. Clear Chat History (Session reset button)
+    2. Upload & Ingest (Single auto-indexing uploader + chunking/upload info)
+    3. Knowledge Base Documents (Per-document metadata, delete buttons, wipe button)
+    4. API Quota & Usage
+    5. Clear Chat History & Private Session Controls
     """
     with st.sidebar:
         # 1. Project Branding
@@ -345,97 +417,64 @@ def render_sidebar(is_online: bool) -> None:
 
         st.divider()
 
-        # 2. Upload & Ingest
+        # 2. Upload & Ingest (Single-step uploader — auto-indexes on drop/select)
         st.markdown("#### 📂 Upload & Ingest")
-        SUPPORTED_TYPES = [
-            "pdf", "docx", "pptx", "txt", "md",
-            "csv", "xlsx", "png", "jpg", "jpeg",
-            "tiff", "tif", "bmp", "webp",
-        ]
 
         uploaded_files = st.file_uploader(
-            "Upload Technical Files, Manuals, or Images",
-            type=SUPPORTED_TYPES,
+            "Drop or Browse Files / Images (Auto-Indexes)",
+            type=None,
             accept_multiple_files=True,
-            help="Supports PDF, DOCX, CSV, Excel, TXT, and technical images (PNG, JPG, TIFF, WEBP, BMP).",
+            help="Supports PDF, DOCX, PPTX, CSV, XLSX, TXT, MD, and images (PNG, JPG, TIFF, WEBP, BMP). Unsupported files are automatically detected.",
             key="sidebar_file_uploader",
         )
 
+        st.caption("🔒 *Supports PDF, DOCX, PPTX, CSV, XLSX, TXT, MD & images · Also paste (`Ctrl+V`) or drop files directly in chat.*")
+
         if uploaded_files:
-            img_files = [
-                f for f in uploaded_files
-                if Path(f.name).suffix.lower() in [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"]
-            ]
-            if img_files:
-                st.caption(f"🖼️ {len(img_files)} image(s) ready for multimodal vision analysis.")
-                with st.expander("👁️ Preview Image", expanded=False):
-                    st.image(img_files[0], caption=img_files[0].name, use_container_width=True)
+            pending_files = []
+            for uf in uploaded_files:
+                sig = (
+                    getattr(uf, "file_id", None) or uf.name,
+                    uf.name,
+                    getattr(uf, "size", None),
+                )
+                if sig not in st.session_state.processed_sidebar_files:
+                    pending_files.append((sig, uf))
 
-        st.caption("🔒 *Multimodal Vision: Extracts OCR text, P&ID diagrams, charts, and equipment labels.*")
+            if pending_files:
+                valid_payloads, invalid_errors = _validate_and_prepare_files([uf for _, uf in pending_files])
+                if invalid_errors:
+                    st.warning(
+                        "⚠️ **Unsupported / invalid file(s):** "
+                        + ", ".join(invalid_errors)
+                        + f"\n\nSupported types: `{', '.join(SUPPORTED_TYPES)}`"
+                    )
+                    for sig, uf in pending_files:
+                        if Path(uf.name).suffix.lower() not in SUPPORTED_EXTENSIONS or not uf.getvalue():
+                            st.session_state.processed_sidebar_files.add(sig)
 
-        if st.button("📤 Upload & Index", key="upload_index_btn", use_container_width=True, type="primary"):
-            if not uploaded_files:
-                st.warning("Please choose one or more documents.")
-            elif not is_online:
-                st.error("Cannot upload: Backend is currently OFFLINE.")
-            else:
-                with st.spinner("Uploading, chunking & embedding into Pinecone..."):
-                    files = []
-                    for uploaded_file in uploaded_files:
-                        files.append(
-                            (
-                                "files",
-                                (
-                                    uploaded_file.name,
-                                    uploaded_file,
-                                    uploaded_file.type or "application/octet-stream",
-                                ),
-                            )
-                        )
+                if valid_payloads:
+                    if not is_online:
+                        st.error("Cannot upload: Backend is currently OFFLINE.")
+                    else:
+                        with st.spinner("Uploading, chunking & embedding into your private session..."):
+                            result, err = _upload_files_to_backend(valid_payloads)
+                            if result:
+                                for sig, _ in pending_files:
+                                    st.session_state.processed_sidebar_files.add(sig)
+                                st.toast(f"Indexed {len(result.get('files', []))} file(s)", icon="✅")
+                                st.rerun()
+                            else:
+                                st.error(err or "Upload failed.")
 
-                    try:
-                        payload_files = [
-                            (
-                                "files",
-                                (
-                                    uf.name,
-                                    uf.getvalue(),
-                                    uf.type or "application/octet-stream",
-                                ),
-                            )
-                            for uf in uploaded_files
-                        ]
-                        ensure_backend_session()
-                        response = requests.post(
-                            f"{API_URL}/upload",
-                            files=payload_files,
-                            headers=_backend_headers(),
-                            timeout=120,
-                        )
-                        if response.status_code == 401 and ensure_backend_session(force_new=True):
-                            response = requests.post(
-                                f"{API_URL}/upload",
-                                files=payload_files,
-                                headers=_backend_headers(),
-                                timeout=120,
-                            )
-
-                        if response.status_code == 200:
-                            result = response.json()
-                            disciplines = result.get("disciplines", [])
-                            disc_str = f"\n\n**Disciplines:** {', '.join(disciplines)}" if disciplines else ""
-
-                            st.success(f"✅ Indexed {len(result.get('files', []))} file(s)")
-                            st.info(
-                                f"**Documents:** {result.get('documents', 0)}  \n"
-                                f"**Chunks:** {result.get('chunks', 0)}{disc_str}"
-                            )
-                        else:
-                            st.error(response.text)
-                    except requests.exceptions.ConnectionError:
-                        st.error("Cannot connect to backend server.")
-                    except Exception as e:
-                        st.error(f"Backend Error: {e}")
+        last_summary = st.session_state.get("last_upload_summary")
+        if last_summary:
+            disciplines = last_summary.get("disciplines", [])
+            disc_str = f" · {', '.join(disciplines)}" if disciplines else ""
+            st.caption(
+                f"✅ **Last Upload:** {len(last_summary.get('files', []))} file(s) · "
+                f"**{last_summary.get('chunks', 0)}** chunks{disc_str}"
+            )
 
         st.divider()
 
@@ -459,35 +498,69 @@ def render_sidebar(is_online: bool) -> None:
                 if response.status_code == 200:
                     data = response.json()
                     docs = data.get("documents", [])
+                    doc_details = data.get("document_details") or [
+                        {"file_name": d, "file_type": Path(str(d)).suffix.lower()} for d in docs
+                    ]
+                    chunking_cfg = data.get("chunking") or {}
+                    if chunking_cfg:
+                        strat = html.escape(str(chunking_cfg.get("strategy", "medium")))
+                        c_size = int(chunking_cfg.get("chunk_size", 1000))
+                        c_over = int(chunking_cfg.get("chunk_overlap", 200))
+                        st.markdown(
+                            f'<div class="chunking-pill">🧩 <b>Chunking:</b> {strat} ({c_size} chars · {c_over} overlap)</div>',
+                            unsafe_allow_html=True,
+                        )
 
-                    if not docs:
+                    if not doc_details:
                         st.info("No documents uploaded yet.")
                     else:
-                        st.caption(f"📚 {len(docs)} document(s) in your private session")
-                        for doc in docs:
-                            safe_doc_label = html.escape(str(doc))
+                        total_chunks = sum(int(d.get("chunk_count", 0)) for d in doc_details)
+                        chunk_summary = f" · {total_chunks} total chunk(s)" if total_chunks else ""
+                        st.caption(f"📚 {len(doc_details)} document(s) in your private session{chunk_summary}")
+
+                        for item in doc_details:
+                            doc_name = str(item.get("file_name") or "Document")
+                            safe_doc_label = html.escape(doc_name)
+                            ext = str(item.get("file_type") or Path(doc_name).suffix).lower()
+                            icon = "🖼️" if ext in IMAGE_EXTENSIONS else "📄"
+
+                            meta_parts = []
+                            chunks = item.get("chunk_count")
+                            if chunks:
+                                meta_parts.append(f"{int(chunks)} chunk{'s' if int(chunks) != 1 else ''}")
+                            if ext:
+                                meta_parts.append(html.escape(ext))
+                            doc_type = item.get("doc_type")
+                            if doc_type:
+                                meta_parts.append(html.escape(str(doc_type)))
+                            discipline = item.get("discipline")
+                            if discipline:
+                                meta_parts.append(html.escape(str(discipline)))
+                            meta_line = " · ".join(meta_parts)
+
                             col_doc, col_del = st.columns([4, 1])
                             with col_doc:
+                                meta_html = f'<div class="document-meta">{meta_line}</div>' if meta_line else ""
                                 st.markdown(
-                                    f'<div class="document-name" title="{safe_doc_label}">📄 {safe_doc_label}</div>',
+                                    f'<div class="document-name" title="{safe_doc_label}">{icon} {safe_doc_label}</div>{meta_html}',
                                     unsafe_allow_html=True,
                                 )
                             with col_del:
-                                if st.button("🗑", key=f"del_{doc}", help=f"Delete {doc}"):
+                                if st.button("🗑", key=f"del_{doc_name}", help=f"Delete {doc_name}"):
                                     try:
                                         del_resp = requests.delete(
-                                            f"{API_URL}/documents/{quote(str(doc), safe='')}",
+                                            f"{API_URL}/documents/{quote(doc_name, safe='')}",
                                             headers=_backend_headers(),
                                             timeout=10,
                                         )
                                         if del_resp.status_code == 200:
-                                            st.toast(f"Removed {doc}", icon="✅")
+                                            st.toast(f"Removed {doc_name}", icon="✅")
                                             st.rerun()
                                         else:
-                                            st.error(f"Failed to delete {doc}: {del_resp.text}")
+                                            st.error(f"Failed to delete {doc_name}: {del_resp.text}")
                                     except Exception as e:
                                         st.error(f"Failed to delete: {e}")
-                        if docs:
+                        if doc_details:
                             st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
                             if st.button("🗑 Wipe All Documents", key="wipe_all_docs_btn", use_container_width=True, help="Removes all uploaded documents in your private session"):
                                 try:
@@ -497,6 +570,7 @@ def render_sidebar(is_online: bool) -> None:
                                         timeout=10,
                                     )
                                     if del_all_resp.status_code == 200:
+                                        st.session_state.last_upload_summary = None
                                         st.toast("Knowledge base cleared!", icon="✅")
                                         st.rerun()
                                     else:
@@ -571,6 +645,7 @@ def render_sidebar(is_online: bool) -> None:
                     pass
             st.session_state.messages = []
             st.session_state.quick_prompt = None
+            st.session_state.last_upload_summary = None
             if is_online:
                 ensure_backend_session(force_new=True)
             else:
@@ -613,7 +688,7 @@ with tab_chat:
         )
 
     # 1. Independent Scrollable Conversation Container
-    chat_container = st.container(height=560, border=False, key="chat_history_container")
+    chat_container = st.container(height=480, border=False, key="chat_history_container")
 
     with chat_container:
         # Hero Section when chat is empty
@@ -623,8 +698,8 @@ with tab_chat:
                 <div class="hero-box">
                     <h3 style="margin-top:0;">👋 Welcome to TYRION-2.0</h3>
                     <p style="color:#94a3b8; font-size: 0.95rem;">
-                        Ask questions about your uploaded documents,
-                        solve engineering equations, diagnose equipment failures, or test common conversational queries.
+                        Ask questions about your uploaded documents, paste screenshots (<code>Ctrl+V</code>),
+                        drag &amp; drop files into the chat bar, or test engineering troubleshooting queries.
                     </p>
                 </div>
                 """,
@@ -665,7 +740,7 @@ with tab_chat:
         if st.session_state.messages:
             st.markdown('<div id="chat-bottom-anchor"></div>', unsafe_allow_html=True)
 
-    # 2. Floating / Sticky "Scroll to bottom" button when messages exist
+    # 2. Floating "Scroll to bottom" button (zero-height overlay so composer never shifts)
     if st.session_state.messages:
         st.markdown(
             """
@@ -680,91 +755,166 @@ with tab_chat:
         )
         inject_auto_scroll()
 
-    # 3. Fixed-Bottom Chat Composer
-    input_prompt = st.chat_input(
-        "Ask a question about your documents, engineering problems, or calculations...",
+    # 3. Fixed-Bottom Chat Composer (+ icon, drag-and-drop any file, Ctrl+V image paste)
+    chat_submission = st.chat_input(
+        "Ask a question, paste an image (Ctrl+V), or drop/attach files...",
         key="chat_composer",
+        accept_file="multiple",
+        file_type=None,
     )
-    prompt = input_prompt or st.session_state.quick_prompt
 
-    if prompt:
+    if isinstance(chat_submission, str):
+        input_text = chat_submission.strip()
+        attached_files = []
+    elif chat_submission is not None:
+        input_text = str(getattr(chat_submission, "text", None) or "").strip()
+        attached_files = list(getattr(chat_submission, "files", None) or [])
+    else:
+        input_text = ""
+        attached_files = []
+
+    prompt = input_text or st.session_state.quick_prompt
+
+    if attached_files or prompt:
         st.session_state.quick_prompt = None
+        uploaded_names: list[str] = []
+        upload_blocked_error = False
 
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with chat_container:
-            with st.chat_message("user"):
-                st.markdown(prompt)
+        if attached_files:
+            valid_payloads, invalid_errors = _validate_and_prepare_files(attached_files)
 
-            # Auto-scroll immediately when user prompt is submitted
-            st.markdown('<div id="chat-bottom-anchor"></div>', unsafe_allow_html=True)
-            inject_auto_scroll()
+            if invalid_errors:
+                err_text = (
+                    "⚠️ **Unsupported / invalid file(s):** "
+                    + ", ".join(invalid_errors)
+                    + f"\n\nSupported formats: `{', '.join(SUPPORTED_TYPES)}`"
+                )
+                st.session_state.messages.append({"role": "assistant", "content": err_text})
+                if not valid_payloads and not prompt:
+                    st.rerun()
 
-            with st.chat_message("assistant"):
+            if valid_payloads:
                 if not is_online:
                     offline_msg = (
-                        "⚠️ Cannot generate response: The remote FastAPI backend is offline or waking up from free-tier sleep. Click **Wake / Retry Backend** in the sidebar (~30–60s) and try again."
-                        if IS_REMOTE_BACKEND
-                        else "⚠️ Cannot generate response: The FastAPI backend is currently OFFLINE. Please start the server (`python run.py`)."
+                        "⚠️ Cannot upload attached file(s): The backend is offline."
                     )
-                    st.error(offline_msg)
                     st.session_state.messages.append({"role": "assistant", "content": offline_msg})
+                    upload_blocked_error = True
                 else:
-                    with st.spinner("Analyzing and retrieving relevant knowledge..."):
-                        try:
-                            ensure_backend_session()
-                            chat_payload = {
-                                "question": prompt,
-                                "history": st.session_state.messages[:-1][-4:],
-                            }
-                            response = requests.post(
-                                f"{API_URL}/chat",
-                                json=chat_payload,
-                                headers=_backend_headers(),
-                                timeout=120,
+                    with chat_container:
+                        with st.spinner("Uploading & indexing attached file(s) into your private session..."):
+                            upload_res, upload_err = _upload_files_to_backend(valid_payloads)
+
+                    if upload_res:
+                        uploaded_names = list(upload_res.get("files", []))
+                        chunks_created = upload_res.get("chunks", 0)
+                        discs = ", ".join(upload_res.get("disciplines", [])) or "General"
+                        if not prompt:
+                            st.session_state.messages.append(
+                                {
+                                    "role": "user",
+                                    "content": f"📎 Attached & indexed: `{', '.join(uploaded_names)}`",
+                                }
                             )
-                            if response.status_code == 401 and ensure_backend_session(force_new=True):
+                            st.session_state.messages.append(
+                                {
+                                    "role": "assistant",
+                                    "content": (
+                                        f"✅ Indexed **{len(uploaded_names)} file(s)** "
+                                        f"(`{', '.join(uploaded_names)}`) into **{chunks_created} chunk(s)** "
+                                        f"(Discipline: **{discs}**). Ask me anything about them!"
+                                    ),
+                                }
+                            )
+                            st.rerun()
+                    else:
+                        st.session_state.messages.append(
+                            {
+                                "role": "assistant",
+                                "content": f"⚠️ Failed to upload attached file(s): {upload_err}",
+                            }
+                        )
+                        upload_blocked_error = True
+
+        if prompt and not upload_blocked_error:
+            display_prompt = (
+                f"📎 *Indexed `{', '.join(uploaded_names)}`*\n\n{prompt}"
+                if uploaded_names
+                else prompt
+            )
+            st.session_state.messages.append({"role": "user", "content": display_prompt})
+            with chat_container:
+                with st.chat_message("user"):
+                    st.markdown(display_prompt)
+
+                inject_auto_scroll()
+
+                with st.chat_message("assistant"):
+                    if not is_online:
+                        offline_msg = (
+                            "⚠️ Cannot generate response: The remote FastAPI backend is offline or waking up from free-tier sleep. Click **Wake / Retry Backend** in the sidebar (~30–60s) and try again."
+                            if IS_REMOTE_BACKEND
+                            else "⚠️ Cannot generate response: The FastAPI backend is currently OFFLINE. Please start the server (`python run.py`)."
+                        )
+                        st.error(offline_msg)
+                        st.session_state.messages.append({"role": "assistant", "content": offline_msg})
+                    else:
+                        with st.spinner("Analyzing and retrieving relevant knowledge..."):
+                            try:
+                                ensure_backend_session()
+                                chat_payload = {
+                                    "question": prompt,
+                                    "history": st.session_state.messages[:-1][-4:],
+                                }
                                 response = requests.post(
                                     f"{API_URL}/chat",
                                     json=chat_payload,
                                     headers=_backend_headers(),
                                     timeout=120,
                                 )
+                                if response.status_code == 401 and ensure_backend_session(force_new=True):
+                                    response = requests.post(
+                                        f"{API_URL}/chat",
+                                        json=chat_payload,
+                                        headers=_backend_headers(),
+                                        timeout=120,
+                                    )
 
-                            if response.status_code == 200:
-                                data = response.json()
-                                answer = data.get("answer", "No response received.")
-                                sources = data.get("sources", [])
+                                if response.status_code == 200:
+                                    data = response.json()
+                                    answer = data.get("answer", "No response received.")
+                                    sources = data.get("sources", [])
 
-                                st.markdown(answer)
+                                    st.markdown(answer)
 
-                                if sources:
-                                    st.markdown('<div class="source-pill-container">', unsafe_allow_html=True)
-                                    for source in sources:
-                                        st.markdown(
-                                            format_source_card(source),
-                                            unsafe_allow_html=True,
-                                        )
-                                    st.markdown('</div>', unsafe_allow_html=True)
+                                    if sources:
+                                        st.markdown('<div class="source-pill-container">', unsafe_allow_html=True)
+                                        for source in sources:
+                                            st.markdown(
+                                                format_source_card(source),
+                                                unsafe_allow_html=True,
+                                            )
+                                        st.markdown('</div>', unsafe_allow_html=True)
 
-                                st.session_state.messages.append(
-                                    {
-                                        "role": "assistant",
-                                        "content": answer,
-                                        "sources": sources,
-                                    }
-                                )
-                            else:
-                                err_msg = f"Error {response.status_code}: {response.text}"
+                                    st.session_state.messages.append(
+                                        {
+                                            "role": "assistant",
+                                            "content": answer,
+                                            "sources": sources,
+                                        }
+                                    )
+                                else:
+                                    err_msg = f"Error {response.status_code}: {response.text}"
+                                    st.error(err_msg)
+                                    st.session_state.messages.append({"role": "assistant", "content": err_msg})
+                            except requests.exceptions.ConnectionError:
+                                err_msg = "⚠️ Cannot connect to backend server. Is FastAPI running on port 8000?"
                                 st.error(err_msg)
                                 st.session_state.messages.append({"role": "assistant", "content": err_msg})
-                        except requests.exceptions.ConnectionError:
-                            err_msg = "⚠️ Cannot connect to backend server. Is FastAPI running on port 8000?"
-                            st.error(err_msg)
-                            st.session_state.messages.append({"role": "assistant", "content": err_msg})
-                        except Exception as e:
-                            err_msg = f"Backend Error: {e}"
-                            st.error(err_msg)
-                            st.session_state.messages.append({"role": "assistant", "content": err_msg})
+                            except Exception as e:
+                                err_msg = f"Backend Error: {e}"
+                                st.error(err_msg)
+                                st.session_state.messages.append({"role": "assistant", "content": err_msg})
         st.rerun()
 
 

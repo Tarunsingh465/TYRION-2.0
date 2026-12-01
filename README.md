@@ -60,7 +60,9 @@ TYRION-2.0 serves as a local decision-support and knowledge-retrieval assistant 
 - **Reciprocal Rank Fusion (RRF):** Merges dense semantic candidates and BM25 lexical candidates using rank-reciprocal scoring ($k=60$) to balance concept understanding with exact keyword matches.
 - **Similarity-Gated Abstention:** Evaluates candidate similarity against calibrated thresholds ($\tau_{\text{dense}} = 0.65$, $\tau_{\text{bm25}} = 5.0$). Out-of-scope or irrelevant queries are rejected immediately with zero sources.
 - **Grounded LLM Generation:** Connects to cloud LLMs (NVIDIA NIM / OpenRouter) with strict system prompting enforcing evidence-grounded answers and explicit source citations.
-- **Document Management:** Full lifecycle API supporting multi-file upload, document listing, individual document deletion (synchronously clearing disk, Pinecone vectors, and BM25 index), and session workspace reset/wipe.
+- **Document Management & Persistent Metadata:** Full lifecycle API supporting multi-file upload, session-scoped document listing (`GET /api/v1/documents` returning active filenames alongside chunk counts, file/doc types, detected disciplines, and active chunking parameters), individual document deletion (synchronously clearing disk, Pinecone vectors, and BM25 index), and session workspace reset/wipe.
+- **Seamless Chat-Bar Upload, Drag-and-Drop & `Ctrl+V` Image Paste:** Click the **`+`** icon inside the chat input bar, drag and drop **any** file onto the chat bar or single auto-indexing sidebar uploader (unsupported extensions or empty files are detected and flagged before calling the backend), or copy an image/screenshot (`Win+Shift+S` / **Copy Image**) and press **`Ctrl+V`** directly inside the text box—generic clipboard names are timestamp-renamed, auto-indexed into your session workspace, and answered immediately if you include a prompt.
+- **Locked Chat Input Bar & Clean Sidebar:** The chat input box stays pinned at the bottom of the viewport while scrolling conversation history or sending queries, and the left sidebar consolidates upload into a single auto-indexing dropzone alongside persistent active chunking configuration (`strategy`, `chunk_size`, `chunk_overlap`) and per-document metadata cards.
 - **Per-Session Isolation, Audit Telemetry & Security Hardening:** Automatically isolates every visitor's uploads, BM25 index, and Pinecone vectors by cryptographic `session_id` + SHA-256-hashed `session_token` with automatic TTL expiration (`SESSION_TTL_MINUTES`), records visitor IP/device timestamps, uploaded filenames/metadata, and queries in **Supabase PostgreSQL** (cloud) or **MySQL 8.0** (local PC), and hardens endpoints with optional `BACKEND_API_KEY` verification, sliding-window rate limiting, path-traversal/upload-size checks, XSS-escaped source cards, and security HTTP headers.
 - **Live Evaluation Dashboard:** Interactive Streamlit dashboard visualizing empirical benchmark metrics, threshold calibration curves, chunk size sensitivity, latency breakdowns, and qualitative answer reviews.
 
@@ -142,7 +144,7 @@ flowchart TD
 | Layer / Role | Technology | Implementation Detail & Rationale |
 |:---|:---|:---|
 | **API Framework** | **FastAPI** + **Uvicorn** | Asynchronous HTTP REST endpoints with automatic OpenAPI documentation and Pydantic schema validation. |
-| **Web Frontend** | **Streamlit** | Interactive user interface providing dual-tab layout (Interactive Chat vs. Benchmark Dashboard). |
+| **Web Frontend** | **Streamlit** | Interactive UI hosted at **[tyrion-ai.streamlit.app](https://tyrion-ai.streamlit.app/)** with a dual-tab layout (Interactive Chat vs. Benchmark Dashboard), locked bottom chat bar, `+` / drag-and-drop / `Ctrl+V` image paste upload, and persistent sidebar document/chunking metadata. |
 | **Vector Database** | **Pinecone Serverless** | Cloud-managed vector database operating on AWS (`us-east-1`) with cosine similarity; removes local RAM load. |
 | **Sparse Retrieval** | **Okapi BM25** | Custom Python BM25 implementation running on CPU with sub-millisecond retrieval (0.08 ms) and JSON persistence. |
 | **Embedding Model** | **Google Gemini** | `models/gemini-embedding-001` (3072 dimensions) accessed via Google AI Studio API. |
@@ -324,15 +326,15 @@ In a separate terminal window:
 - Web UI will launch at: `http://localhost:8501`
 
 ### Step 7: Run the Automated Test Suite
-Execute all 136 tests to verify full pipeline, isolation, and security integrity:
+Execute all 136 tests to verify full pipeline, isolation, security, and frontend UX integrity:
 ```powershell
-python -m unittest discover tests
+python -m unittest discover -s tests -v
 ```
 
 ### Cloud Deployment (Free Tier)
 This repository is pre-configured for zero-cost cloud hosting via:
-- **Backend API on Render** using [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml) (FastAPI + Uvicorn + Linux `tesseract-ocr`). Set `DATABASE_URL` (Supabase Postgres), `BACKEND_API_KEY`, and your AI API keys in Render Environment Variables (`HIDE_API_DOCS=true` and `ALLOWED_ORIGINS=https://tyrion-ai.streamlit.app` are pre-configured).
-- **Frontend UI on Streamlit Community Cloud** running `frontend/app.py` (Python `3.11`) with `BACKEND_URL` and matching `BACKEND_API_KEY` configured in Streamlit Secrets.
+- **Live Frontend UI (Streamlit Community Cloud):** **[https://tyrion-ai.streamlit.app/](https://tyrion-ai.streamlit.app/)** — runs `frontend/app.py` (Python `3.11`) with `BACKEND_URL` and matching `BACKEND_API_KEY` configured in Streamlit Secrets.
+- **Backend API (Render):** `https://tyrion-2-0.onrender.com` — deployed via [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml) (FastAPI + Uvicorn + Linux `tesseract-ocr`). Set `DATABASE_URL` (Supabase Postgres), `BACKEND_API_KEY`, and your AI API keys in Render Environment Variables (`HIDE_API_DOCS=true` and `ALLOWED_ORIGINS=https://tyrion-ai.streamlit.app` are pre-configured).
 See [`DOCUMENTATION.md`](DOCUMENTATION.md) for detailed deployment instructions.
 
 ---
@@ -376,11 +378,18 @@ python -m app.db.manage_sessions wipe-pinecone        # Admin: wipe ALL indexed 
 
 ## 9. Usage Guide & Demonstration Scenarios
 
-### Workflow 1: Document Upload & Indexing
-1. Open the web interface at `http://localhost:8501`.
-2. In the left sidebar under **Upload & Ingest**, click **Browse files** and select one or more technical documents (`.pdf`, `.docx`, `.xlsx`, `.md`, etc.).
-3. Click **Upload & Index**. The backend extracts text, generates chunks, computes Gemini embeddings, and indexes them into Pinecone and BM25.
-4. The uploaded files appear under **Knowledge Base Documents** with individual delete buttons.
+> **Live Demo:** Access the deployed app directly at **[https://tyrion-ai.streamlit.app/](https://tyrion-ai.streamlit.app/)** (or run locally at `http://localhost:8501`).
+
+### Workflow 1: Document Upload, Clipboard Paste & Drag-and-Drop Indexing
+1. Open the Streamlit interface at **[https://tyrion-ai.streamlit.app/](https://tyrion-ai.streamlit.app/)** (or `http://localhost:8501` locally).
+2. Upload files or images in **either** of two ways:
+   - **Chat Input Bar (Fastest, Fixed at Bottom):**
+     - Click the **`+`** icon inside the chat box to pick one or more files.
+     - **Drag and drop any file** onto the chat input bar—unsupported extensions or empty files are immediately detected and flagged client-side, while valid files (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`) auto-index.
+     - Copy an image or screenshot (`Win+Shift+S` / **Copy Image**) and press **`Ctrl+V`** directly inside the chat text box. Generic clipboard names (`image.png`, `image.jpg`, `image.jpeg`, `image.webp`) are automatically given unique timestamped names (`pasted_image_YYYYMMDD_HHMMSS_N.ext`) and indexed immediately—optionally answering a question you type in the same message.
+   - **Left Sidebar (`Upload & Ingest`):** Drag-and-drop or browse files in the single auto-indexing uploader (no extra Upload button needed).
+3. As you scroll through long answers or submit follow-up prompts, the chat input box remains fixed in place at the bottom of the screen.
+4. Uploaded files persist across reruns in the left sidebar under **Knowledge Base Documents**, displaying active **chunking settings** (`strategy`, `chunk_size`, `chunk_overlap`), latest upload summary, and per-document metadata (**chunk count**, **file/doc type**, **detected discipline**) alongside individual 🗑 delete buttons.
 
 ### Workflow 2: Asking Questions with Grounded Citations
 1. In the chat input, ask a specific technical question (e.g., *"What is the minimum shell thickness formula under ASME Section VIII?"*).

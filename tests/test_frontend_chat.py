@@ -21,7 +21,23 @@ class TestFrontendChatLayout(unittest.TestCase):
                 m.status_code = 200
             elif "documents" in url:
                 m.status_code = 200
-                m.json.return_value = {"documents": ["industrial_turbine_manual.pdf"]}
+                m.json.return_value = {
+                    "documents": ["industrial_turbine_manual.pdf"],
+                    "document_details": [
+                        {
+                            "file_name": "industrial_turbine_manual.pdf",
+                            "file_type": ".pdf",
+                            "doc_type": "standard_specification",
+                            "discipline": "mechanical",
+                            "chunk_count": 14,
+                        }
+                    ],
+                    "chunking": {
+                        "strategy": "medium",
+                        "chunk_size": 1000,
+                        "chunk_overlap": 200,
+                    },
+                }
             return m
 
         def mock_post(url, *args, **kwargs):
@@ -32,6 +48,16 @@ class TestFrontendChatLayout(unittest.TestCase):
                     "session_id": "test-session-1234",
                     "session_token": "test-token-secret",
                     "ttl_minutes": 120,
+                }
+                return m
+            if "upload" in url:
+                files_arg = kwargs.get("files") or []
+                names = [f[1][0] for f in files_arg]
+                m.json.return_value = {
+                    "files": names,
+                    "documents": len(names),
+                    "chunks": 3 * len(names),
+                    "disciplines": ["Mechanical Engineering"],
                 }
                 return m
             q = kwargs.get("json", {}).get("question", "Unknown")
@@ -121,7 +147,23 @@ class TestFrontendSidebarLayout(unittest.TestCase):
                 m.status_code = 200
             elif "documents" in url:
                 m.status_code = 200
-                m.json.return_value = {"documents": ["industrial_turbine_manual.pdf"]}
+                m.json.return_value = {
+                    "documents": ["industrial_turbine_manual.pdf"],
+                    "document_details": [
+                        {
+                            "file_name": "industrial_turbine_manual.pdf",
+                            "file_type": ".pdf",
+                            "doc_type": "standard_specification",
+                            "discipline": "mechanical",
+                            "chunk_count": 14,
+                        }
+                    ],
+                    "chunking": {
+                        "strategy": "medium",
+                        "chunk_size": 1000,
+                        "chunk_overlap": 200,
+                    },
+                }
             return m
 
         def mock_post(url, *args, **kwargs):
@@ -132,6 +174,16 @@ class TestFrontendSidebarLayout(unittest.TestCase):
                     "session_id": "test-session-1234",
                     "session_token": "test-token-secret",
                     "ttl_minutes": 120,
+                }
+                return m
+            if "upload" in url:
+                files_arg = kwargs.get("files") or []
+                names = [f[1][0] for f in files_arg]
+                m.json.return_value = {
+                    "files": names,
+                    "documents": len(names),
+                    "chunks": 3 * len(names),
+                    "disciplines": ["Mechanical Engineering"],
                 }
                 return m
             q = kwargs.get("json", {}).get("question", "Unknown")
@@ -167,12 +219,18 @@ class TestFrontendSidebarLayout(unittest.TestCase):
             kb_headers = [m for m in at.sidebar.markdown if "#### 📄 Knowledge Base Documents" in m.value]
             self.assertEqual(len(kb_headers), 1, "Knowledge Base Documents header must render exactly once.")
 
-            # 4. Buttons: exact unique keys for upload, wipe, clear, and item deletion
+            # 4. Single upload control in sidebar (no duplicate second upload button) + persistent metadata
             button_keys = [b.key for b in at.sidebar.button]
-            self.assertEqual(button_keys.count("upload_index_btn"), 1)
+            self.assertNotIn("upload_index_btn", button_keys, "Sidebar should have only one upload control.")
             self.assertEqual(button_keys.count("wipe_all_docs_btn"), 1)
             self.assertEqual(button_keys.count("clear_chat_history_btn"), 1)
             self.assertEqual(button_keys.count("del_industrial_turbine_manual.pdf"), 1)
+
+            sidebar_md = " ".join(m.value for m in at.sidebar.markdown)
+            self.assertIn("Chunking:", sidebar_md)
+            self.assertIn("medium (1000 chars", sidebar_md)
+            self.assertIn("14 chunks", sidebar_md)
+            self.assertIn("mechanical", sidebar_md)
 
     def test_sidebar_no_duplication_after_multi_turn_reruns(self):
         """Verify sidebar elements do not duplicate across consecutive chat turns."""
@@ -194,7 +252,7 @@ class TestFrontendSidebarLayout(unittest.TestCase):
                     len([m for m in at.sidebar.markdown if "#### 📄 Knowledge Base Documents" in m.value]), 1
                 )
                 button_keys = [b.key for b in at.sidebar.button]
-                self.assertEqual(button_keys.count("upload_index_btn"), 1)
+                self.assertNotIn("upload_index_btn", button_keys)
                 self.assertEqual(button_keys.count("clear_chat_history_btn"), 1)
 
     def test_sidebar_empty_knowledge_base_state(self):
@@ -270,17 +328,41 @@ class TestFrontendSidebarLayout(unittest.TestCase):
             self.assertEqual(len([m for m in at.sidebar.markdown if "### 🏭 TYRION-2.0" in m.value]), 1)
             self.assertEqual(len([m for m in at.sidebar.markdown if "#### 📂 Upload & Ingest" in m.value]), 1)
 
-    def test_sidebar_upload_action_no_file(self):
-        """Verify clicking Upload & Index without files maintains singleton layout."""
-        with patch("requests.get", side_effect=self.mock_get), patch("requests.post", side_effect=self.mock_post):
-            at = AppTest.from_file(APP_PATH).run()
-            up_btn = [b for b in at.sidebar.button if b.key == "upload_index_btn"][0]
-            up_btn.click().run()
+    def test_chat_bar_paste_image_and_unsupported_file_detection(self):
+        """Verify chat bar supports pasted/attached images (renamed uniquely) and rejects unsupported extensions."""
+        uploaded_batches = []
 
-            self.assertEqual(len(at.sidebar.file_uploader), 1)
-            self.assertEqual(len(at.sidebar.warning), 1)
-            self.assertIn("Please choose one or more documents.", at.sidebar.warning[0].value)
-            self.assertEqual(len([m for m in at.sidebar.markdown if "### 🏭 TYRION-2.0" in m.value]), 1)
+        def spy_post(url, *args, **kwargs):
+            if "upload" in url:
+                uploaded_batches.append([f[1][0] for f in (kwargs.get("files") or [])])
+            return self.mock_post(url, *args, **kwargs)
+
+        with patch("requests.get", side_effect=self.mock_get), patch("requests.post", side_effect=spy_post):
+            at = AppTest.from_file(APP_PATH).run()
+
+            # 1. Drop an unsupported file (.exe) in the chat bar -> blocked without backend upload
+            at.chat_input[0].upload("bad_payload.exe", b"MZbinary", "application/octet-stream").run()
+            self.assertEqual(uploaded_batches, [])
+            self.assertTrue(
+                any("not supported" in m.markdown[0].value for m in at.chat_message),
+                "Unsupported file drop should report format validation error.",
+            )
+
+            # 2. Paste clipboard screenshot ('image.png') with no prompt -> auto-renamed & indexed
+            at.chat_input[0].upload("image.png", b"\x89PNG\r\n\x1a\nmockpng", "image/png").run()
+            self.assertEqual(len(uploaded_batches), 1)
+            self.assertTrue(uploaded_batches[0][0].startswith("pasted_image_"))
+            self.assertTrue(uploaded_batches[0][0].endswith(".png"))
+            sidebar_caps = " ".join(c.value for c in at.sidebar.caption)
+            self.assertIn("Last Upload:", sidebar_caps)
+
+            # 3. Attach supported doc + ask question in same submission
+            at.chat_input[0].upload("pump_spec.md", b"# Pump Spec", "text/markdown").set_value("Summarize pump spec").run()
+            self.assertEqual(len(uploaded_batches), 2)
+            self.assertEqual(uploaded_batches[1], ["pump_spec.md"])
+            self.assertTrue(
+                any("Simulated technical answer for 'Summarize pump spec'" in m.markdown[0].value for m in at.chat_message)
+            )
 
     def test_re_run_benchmark_button_does_not_duplicate_sidebar_uploader(self):
         """Verify executing or re-running the benchmark suite does not duplicate sidebar widgets.

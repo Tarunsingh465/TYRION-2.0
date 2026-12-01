@@ -115,7 +115,13 @@ async def list_documents(
     session: SessionContext = Depends(require_session),
 ):
     docs = ingest_service.list_documents(session_id=session.session_id)
-    return {"documents": docs}
+    details = ingest_service.list_document_details(session_id=session.session_id)
+    chunking = ingest_service.get_chunking_config()
+    return {
+        "documents": docs,
+        "document_details": details,
+        "chunking": chunking,
+    }
 
 
 @router.delete(

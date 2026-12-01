@@ -146,6 +146,36 @@ class IngestService:
             ]
         )
 
+    def list_document_details(self, session_id: Optional[str] = None) -> list[dict]:
+        """Return active filenames enriched with chunk count, doc_type, discipline, and file_type."""
+        names = self.list_documents(session_id=session_id)
+        if not names:
+            return []
+        svc = getattr(self, "session_service", None) or SessionService()
+        meta_map = svc.get_session_documents_map(session_id) if session_id else {}
+        details: list[dict] = []
+        for name in names:
+            info = meta_map.get(name, {})
+            details.append(
+                {
+                    "file_name": name,
+                    "file_type": info.get("file_type") or Path(name).suffix.lower(),
+                    "doc_type": info.get("doc_type") or "document",
+                    "discipline": info.get("discipline") or "general",
+                    "chunk_count": int(info.get("chunk_count", 0)),
+                    "uploaded_at": info.get("uploaded_at"),
+                }
+            )
+        return details
+
+    def get_chunking_config(self) -> dict:
+        splitter = self.pipeline.splitter
+        return {
+            "strategy": splitter.strategy_name,
+            "chunk_size": splitter.chunk_size,
+            "chunk_overlap": splitter.chunk_overlap,
+        }
+
     def delete_document(self, document_name: str, session_id: Optional[str] = None) -> bool:
         try:
             if session_id:

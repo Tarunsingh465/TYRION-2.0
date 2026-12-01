@@ -196,7 +196,13 @@ class TestSessionIsolationAndSecurity(unittest.TestCase):
         self.assertEqual(wipe2.status_code, 200)
         mock_del_session.assert_called_with(user2["session_id"])
         list1 = self.client.get("/api/v1/documents", headers=user1["headers"])
-        self.assertEqual(list1.json()["documents"], ["report.md"])
+        list1_data = list1.json()
+        self.assertEqual(list1_data["documents"], ["report.md"])
+        self.assertEqual(len(list1_data["document_details"]), 1)
+        self.assertEqual(list1_data["document_details"][0]["file_name"], "report.md")
+        self.assertGreaterEqual(list1_data["document_details"][0]["chunk_count"], 1)
+        self.assertIn("chunking", list1_data)
+        self.assertEqual(list1_data["chunking"]["strategy"], "medium")
 
         # User 2 uploads their own report.md -> completely separate disk/BM25/chunk_id
         r2 = self.client.post(

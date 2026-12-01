@@ -209,6 +209,33 @@ class SessionService:
                 .update({RagSession.storage_cleaned: True}, synchronize_session=False)
             )
 
+    def get_session_documents_map(self, session_id: str) -> dict[str, dict[str, Any]]:
+        """Return latest metadata per uploaded filename for an active session."""
+        if not is_valid_session_id(session_id):
+            return {}
+        try:
+            with get_db_session() as db:
+                rows = (
+                    db.query(DocumentLog)
+                    .filter(DocumentLog.session_id == session_id.strip())
+                    .order_by(DocumentLog.uploaded_at.asc(), DocumentLog.id.asc())
+                    .all()
+                )
+                doc_map: dict[str, dict[str, Any]] = {}
+                for row in rows:
+                    doc_map[row.file_name] = {
+                        "file_name": row.file_name,
+                        "file_type": row.file_type,
+                        "doc_type": row.doc_type,
+                        "discipline": row.discipline,
+                        "chunk_count": int(row.chunk_count or 0),
+                        "uploaded_at": ensure_utc(row.uploaded_at).isoformat(),
+                    }
+                return doc_map
+        except Exception as e:
+            logger.warning(f"Failed to fetch document metadata map for session {session_id}: {e}")
+            return {}
+
     def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         with get_db_session() as db:
             sessions = (
