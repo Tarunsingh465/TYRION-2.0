@@ -311,6 +311,23 @@ In a second terminal window:
 
 ---
 
+## ☁️ Free Cloud Deployment (Render + Streamlit Community Cloud)
+
+TYRION-2.0 includes pre-configured cloud deployment files (`Dockerfile`, `.dockerignore`, `render.yaml`, and `.streamlit/config.toml`) for zero-cost hosting:
+
+1. **Backend on Render (Free Web Service)**:
+   - Uses `Dockerfile` (Python 3.11 + `tesseract-ocr` + `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`) or `render.yaml` Blueprint.
+   - Health check endpoint: `/health`.
+   - Set secret API keys (`GOOGLE_API_KEY`, `PINECONE_API_KEY`, `NVIDIA_API_KEY` / `OPENROUTER_API_KEY`) in the Render Environment dashboard.
+2. **Frontend on Streamlit Community Cloud**:
+   - Main file path: `frontend/app.py` (Python 3.11).
+   - Set `BACKEND_URL = "https://<your-render-service>.onrender.com"` under **App settings → Secrets**.
+   - `frontend/app.py` automatically detects `BACKEND_URL`, handles Render free-tier cold-start wakeups via the **Wake / Retry Backend** sidebar control, and preserves `http://127.0.0.1:8000` for local runs.
+
+> **Free-tier Note**: Render Free spins down after 15 minutes of inactivity (~30–60s cold start) and uses an ephemeral filesystem, so uploaded documents (`data/uploads/`), `data/.bm25_index.json`, and local caches reset across container restarts.
+
+---
+
 ## 🔮 Future Roadmap Suggestions
 1. **Chat Memory & Multi-Turn Conversations**: Store message history in SQLite / Redis for contextual follow-up questions.
 2. **Streaming Tokens (SSE)**: Stream responses word-by-word into the Streamlit UI.

@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -23,8 +24,31 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
-API_URL = "http://127.0.0.1:8000/api/v1"
-HEALTH_URL = "http://127.0.0.1:8000/health"
+def _resolve_backend_base_url() -> str:
+    """Resolve backend base URL from environment variables or Streamlit secrets."""
+    raw_url = os.getenv("BACKEND_URL") or os.getenv("API_URL") or ""
+    if not raw_url:
+        try:
+            if "BACKEND_URL" in st.secrets:
+                raw_url = str(st.secrets["BACKEND_URL"])
+            elif "API_URL" in st.secrets:
+                raw_url = str(st.secrets["API_URL"])
+        except Exception:
+            pass
+
+    if not raw_url:
+        raw_url = "http://127.0.0.1:8000"
+
+    normalized = raw_url.strip().rstrip("/")
+    if normalized.endswith("/api/v1"):
+        normalized = normalized[: -len("/api/v1")]
+    return normalized or "http://127.0.0.1:8000"
+
+
+BACKEND_BASE_URL = _resolve_backend_base_url()
+IS_REMOTE_BACKEND = not BACKEND_BASE_URL.startswith(("http://127.0.0.1", "http://localhost"))
+API_URL = f"{BACKEND_BASE_URL}/api/v1"
+HEALTH_URL = f"{BACKEND_BASE_URL}/health"
 RESULTS_JSON_PATH = Path("evaluation/results/EXPERIMENT_RESULTS.json")
 RESULTS_CSV_PATH = Path("evaluation/results/EXPERIMENT_RESULTS.csv")
 ERROR_MD_PATH = Path("ERROR_ANALYSIS.md")
@@ -42,10 +66,11 @@ if css_file.exists():
     st.markdown(f"<style>{css_file.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
 
-def check_backend_status() -> bool:
+def check_backend_status(timeout_seconds: float | None = None) -> bool:
     """Check if the backend FastAPI server is healthy."""
+    timeout = timeout_seconds if timeout_seconds is not None else (8.0 if IS_REMOTE_BACKEND else 2.0)
     try:
-        response = requests.get(HEALTH_URL, timeout=1.2)
+        response = requests.get(HEALTH_URL, timeout=timeout)
         return response.status_code == 200
     except Exception:
         return False
@@ -179,8 +204,12 @@ def format_source_card(source: dict) -> str:
     return f'<div class="source-card">{icon} {src}{detail_str}</div>'
 
 
-# Check live health
-is_online = check_backend_status()
+# Check live health (use longer timeout when user explicitly clicks Wake / Retry Backend)
+if st.session_state.get("wake_backend_btn"):
+    with st.spinner("Waking up cloud backend (~30–60s)..."):
+        is_online = check_backend_status(timeout_seconds=65.0)
+else:
+    is_online = check_backend_status()
 status_text = "ONLINE" if is_online else "OFFLINE"
 status_class = "online" if is_online else "offline"
 blinker_class = "blinker-online" if is_online else "blinker-offline"
@@ -297,7 +326,7 @@ def render_sidebar(is_online: bool) -> None:
 
         if is_online:
             try:
-                response = requests.get(f"{API_URL}/documents", timeout=5)
+                response = requests.get(f"{API_URL}/documents", timeout=10)
                 if response.status_code == 200:
                     data = response.json()
                     docs = data.get("documents", [])
@@ -342,6 +371,10 @@ def render_sidebar(is_online: bool) -> None:
                 st.warning("Backend Offline (unable to load documents)")
         else:
             st.warning("⚠️ Backend Offline")
+            if IS_REMOTE_BACKEND:
+                st.caption("Cloud backend sleeping after inactivity? Wake it up (~30–60s cold start):")
+                if st.button("🔄 Wake / Retry Backend", key="wake_backend_btn", use_container_width=True):
+                    st.warning("Backend did not respond yet. Please try again in a few seconds.")
 
         st.divider()
 
@@ -349,7 +382,7 @@ def render_sidebar(is_online: bool) -> None:
         st.markdown("#### ⚡ API Quota & Usage")
         if is_online:
             try:
-                b_resp = requests.get(f"{API_URL}/vision/budget", timeout=4)
+                b_resp = requests.get(f"{API_URL}/vision/budget", timeout=8)
                 if b_resp.status_code == 200:
                     b_data = b_resp.json()
                     c_today = b_data.get("calls_today", 0)
@@ -505,7 +538,11 @@ with tab_chat:
 
             with st.chat_message("assistant"):
                 if not is_online:
-                    offline_msg = "⚠️ Cannot generate response: The FastAPI backend is currently OFFLINE. Please start the server (`python run.py`)."
+                    offline_msg = (
+                        "⚠️ Cannot generate response: The remote FastAPI backend is offline or waking up from free-tier sleep. Click **Wake / Retry Backend** in the sidebar (~30–60s) and try again."
+                        if IS_REMOTE_BACKEND
+                        else "⚠️ Cannot generate response: The FastAPI backend is currently OFFLINE. Please start the server (`python run.py`)."
+                    )
                     st.error(offline_msg)
                     st.session_state.messages.append({"role": "assistant", "content": offline_msg})
                 else:
@@ -581,6 +618,8 @@ with tab_eval:
             - **Answer Quality Pilot**: Qualitative review of 6 representative questions
             """
         )
+        if IS_REMOTE_BACKEND:
+            st.caption("ℹ️ Note: Re-running the full 50-question benchmark executes locally in the frontend runtime and requires API keys in Streamlit Secrets.")
         if st.button("🚀 Execute Full Benchmark Suite Now", type="primary"):
             with st.spinner("Running full evaluation suite across 50 questions & all chunk strategies..."):
                 try:
@@ -891,6 +930,8 @@ with tab_eval:
             st.divider()
 
             # ---------------- RE-RUN BENCHMARK ACTION ---------------- #
+            if IS_REMOTE_BACKEND:
+                st.caption("ℹ️ Note: Re-running the full 50-question benchmark executes locally in the frontend runtime and requires API keys in Streamlit Secrets.")
             if st.button("🔄 Re-run Complete Evaluation Benchmark Suite", use_container_width=True):
                 with st.spinner("Executing full benchmark runner across 50 questions & all chunk strategies..."):
                     try:

@@ -1,0 +1,16 @@
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+.git/
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+.cache/
+logs/
+data/uploads/*
+!data/uploads/.gitkeep
+tests/

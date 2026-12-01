@@ -1,0 +1,59 @@
+services:
+  - type: web
+    name: tyrion-2-0-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: PINECONE_INDEX_NAME
+        value: tyrion-2-0
+      - key: PINECONE_NAMESPACE
+        value: default
+      - key: LLM_MODEL
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
+      - key: EMBEDDING_MODEL
+        value: models/gemini-embedding-001
+      - key: EMBEDDING_DIMENSION
+        value: "3072"
+      - key: VISION_PROVIDER
+        value: gemini
+      - key: VISION_MODEL
+        value: gemini-2.5-flash-lite
+      - key: ENABLE_IMAGE_ANALYSIS
+        value: "true"
+      - key: ALLOW_CLOUD_VISION_PROCESSING
+        value: "false"
+      - key: VISION_CONCURRENCY
+        value: "1"
+      - key: VISION_MAX_CALLS_PER_UPLOAD
+        value: "5"
+      - key: VISION_DAILY_CALL_BUDGET
+        value: "50"
+      - key: VISION_RETRY_LIMIT
+        value: "3"
+      - key: VISION_LOCAL_FIRST
+        value: "true"
+      - key: VISION_REQUIRE_USER_CONSENT
+        value: "true"
+      - key: TOP_K
+        value: "5"
+      - key: RAG_SIMILARITY_THRESHOLD
+        value: "0.65"
+      - key: BM25_SIMILARITY_THRESHOLD
+        value: "5.0"
+      - key: APP_NAME
+        value: TYRION-2.0
+      - key: APP_VERSION
+        value: 2.0.0
+      - key: DEBUG
+        value: "false"

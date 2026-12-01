@@ -4,6 +4,7 @@ Verifies scrollable conversation container, fixed composer behavior,
 chronological message ordering, and session state synchronization.
 """
 
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -39,7 +40,7 @@ class TestFrontendChatLayout(unittest.TestCase):
     def test_initial_chat_state_empty(self):
         """Verify initial load has 1 chat composer and 0 messages."""
         with patch("requests.get", side_effect=self.mock_get), patch("requests.post", side_effect=self.mock_post):
-            at = AppTest.from_file(APP_PATH).run()
+            at = AppTest.from_file(APP_PATH, default_timeout=10).run()
             self.assertEqual(len(at.chat_input), 1, "Chat input composer must be present.")
             self.assertEqual(len(at.chat_message), 0, "No messages should be rendered on initial load.")
 
@@ -321,6 +322,60 @@ class TestFrontendSidebarLayout(unittest.TestCase):
         with self.assertRaises(ImportError) as ctx:
             importlib.import_module("frontend.app")
         self.assertIn("frontend/app.py is a Streamlit application entrypoint", str(ctx.exception))
+
+
+class TestFrontendCloudBackendConfig(unittest.TestCase):
+    """Verifies configurable BACKEND_URL normalization and remote wake-up controls."""
+
+    def test_backend_url_env_normalization(self):
+        """Verify BACKEND_URL strips trailing slashes and /api/v1 cleanly."""
+        captured_urls = []
+
+        def mock_get(url, *args, **kwargs):
+            captured_urls.append(url)
+            m = MagicMock()
+            m.status_code = 200
+            if "documents" in url:
+                m.json.return_value = {"documents": []}
+            elif "vision/budget" in url:
+                m.json.return_value = {}
+            return m
+
+        with patch.dict(os.environ, {"BACKEND_URL": "https://tyrion-api.onrender.com/api/v1/"}), \
+             patch("requests.get", side_effect=mock_get):
+            AppTest.from_file(APP_PATH).run()
+
+        self.assertIn("https://tyrion-api.onrender.com/health", captured_urls)
+        self.assertIn("https://tyrion-api.onrender.com/api/v1/documents", captured_urls)
+        self.assertNotIn("https://tyrion-api.onrender.com/api/v1/api/v1/documents", captured_urls)
+
+    def test_remote_offline_shows_wake_button_and_triggers_retry(self):
+        """Verify remote offline state renders Wake / Retry Backend button and retries health."""
+        calls = []
+
+        def mock_get(url, *args, **kwargs):
+            calls.append((url, kwargs.get("timeout")))
+            m = MagicMock()
+            # First health check fails (sleeping); wake button call succeeds
+            if len(calls) == 1:
+                raise ConnectionError("Backend sleeping")
+            m.status_code = 200
+            if "documents" in url:
+                m.json.return_value = {"documents": []}
+            elif "vision/budget" in url:
+                m.json.return_value = {}
+            return m
+
+        with patch.dict(os.environ, {"BACKEND_URL": "https://tyrion-api.onrender.com"}), \
+             patch("requests.get", side_effect=mock_get):
+            at = AppTest.from_file(APP_PATH).run()
+            wake_btns = [b for b in at.sidebar.button if b.key == "wake_backend_btn"]
+            self.assertEqual(len(wake_btns), 1, "Remote offline sidebar must expose Wake / Retry Backend button.")
+            self.assertTrue(any("Backend Offline" in w.value for w in at.sidebar.warning))
+
+            at2 = wake_btns[0].click().run()
+            self.assertEqual(at2.error, [])
+            self.assertTrue(any(timeout and timeout >= 60.0 for _, timeout in calls))
 
 
 if __name__ == "__main__":
