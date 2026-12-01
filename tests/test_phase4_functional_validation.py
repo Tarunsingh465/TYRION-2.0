@@ -22,12 +22,15 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 
+from app.core.config import settings
 from app.core.constants import UPLOAD_FOLDER
+from app.db.database import reset_engine_for_testing
 from app.main import app
 from app.retrieval.bm25 import BM25Index
 from app.retrieval.retriever import Retriever
 from app.schemas.response import ChatResponse, SourceDocument
 from app.services.chat_service import ChatService
+from app.services.cleanup_service import CleanupService
 from app.services.ingest_service import IngestService
 from app.services.rag_service import RagService
 
@@ -39,16 +42,36 @@ class TestPhase4FunctionalValidation(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.client = TestClient(app)
         cls.test_dir = Path(tempfile.mkdtemp(prefix="tyrion_phase4_test_"))
+        cls._prev_db_url = settings.DATABASE_URL
+        cls._prev_backend_key = settings.BACKEND_API_KEY
+        settings.DATABASE_URL = f"sqlite:///{(cls.test_dir / 'phase4_test.db').as_posix()}"
+        settings.BACKEND_API_KEY = ""
+        reset_engine_for_testing()
+        cls.client = TestClient(app)
+
+        sess_resp = cls.client.post("/api/v1/session/start", json={"ip_address": "127.0.0.1"})
+        assert sess_resp.status_code == 200, f"Session init failed: {sess_resp.text}"
+        sess_data = sess_resp.json()
+        cls.session_id = sess_data["session_id"]
+        cls.session_headers = {
+            "X-Session-ID": sess_data["session_id"],
+            "X-Session-Token": sess_data["session_token"],
+        }
 
     @classmethod
     def tearDownClass(cls):
+        CleanupService().purge_local_session_files(cls.session_id)
+        settings.DATABASE_URL = cls._prev_db_url
+        settings.BACKEND_API_KEY = cls._prev_backend_key
+        reset_engine_for_testing()
         shutil.rmtree(cls.test_dir, ignore_errors=True)
 
     def setUp(self):
         self.upload_dir = Path(UPLOAD_FOLDER)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self.session_upload_dir = self.upload_dir / self.session_id
+        self.session_upload_dir.mkdir(parents=True, exist_ok=True)
 
     # -------------------------------------------------------------
     # 1. Successful Document Upload & Indexing
@@ -62,7 +85,10 @@ class TestPhase4FunctionalValidation(unittest.TestCase):
         Scenario 1: Upload a valid technical markdown document, verify extraction,
         chunking, and dual indexing into Pinecone and BM25.
         """
-        mock_pinecone_add.return_value = ["test_manual.md_medium_0", "test_manual.md_medium_1"]
+        mock_pinecone_add.return_value = [
+            f"{self.session_id}_test_pump_spec.md_medium_0",
+            f"{self.session_id}_test_pump_spec.md_medium_1",
+        ]
         mock_bm25_add.return_value = 2
 
         doc_content = (
@@ -78,7 +104,7 @@ class TestPhase4FunctionalValidation(unittest.TestCase):
             ("files", ("test_pump_spec.md", io.BytesIO(doc_content), "text/markdown"))
         ]
 
-        response = self.client.post("/api/v1/upload", files=files)
+        response = self.client.post("/api/v1/upload", files=files, headers=self.session_headers)
         self.assertEqual(response.status_code, 200, f"Upload failed: {response.text}")
 
         data = response.json()
@@ -87,9 +113,9 @@ class TestPhase4FunctionalValidation(unittest.TestCase):
         self.assertGreaterEqual(data["chunks"], 1)
         self.assertIn("disciplines", data)
 
-        # Verify file exists in upload folder
-        uploaded_file = self.upload_dir / "test_pump_spec.md"
-        self.assertTrue(uploaded_file.exists(), "Uploaded file not saved on disk.")
+        # Verify file exists inside the session-isolated upload folder
+        uploaded_file = self.session_upload_dir / "test_pump_spec.md"
+        self.assertTrue(uploaded_file.exists(), "Uploaded file not saved in session folder.")
 
         # Clean up
         uploaded_file.unlink(missing_ok=True)
@@ -222,12 +248,12 @@ class TestPhase4FunctionalValidation(unittest.TestCase):
             ("files", ("malicious_payload.exe", io.BytesIO(b"MZ\x90\x00BinaryExe"), "application/octet-stream"))
         ]
 
-        response = self.client.post("/api/v1/upload", files=bad_file)
+        response = self.client.post("/api/v1/upload", files=bad_file, headers=self.session_headers)
         self.assertEqual(response.status_code, 400, "Unsupported upload should return 400.")
         self.assertIn("Unsupported file type '.exe'", response.json()["detail"])
 
         # Confirm orphaned file was NOT retained on disk
-        orphaned = self.upload_dir / "malicious_payload.exe"
+        orphaned = self.session_upload_dir / "malicious_payload.exe"
         self.assertFalse(orphaned.exists(), "Failed upload must not leave orphaned file on disk.")
 
     # -------------------------------------------------------------

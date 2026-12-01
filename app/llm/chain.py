@@ -38,6 +38,7 @@ class RAGChain:
         top_k: int = 4,
         history: list[dict] | None = None,
         mode: str = "hybrid",
+        session_id: str | None = None,
     ):
         is_evaluative = any(kw in question.lower() for kw in EVALUATIVE_KEYWORDS)
         is_eng, discipline, disc_name = is_engineering_query(question)
@@ -58,6 +59,7 @@ class RAGChain:
             document_id=document_id,
             k=top_k,
             mode=mode,
+            session_id=session_id,
         )
 
         context = "\n\n".join(

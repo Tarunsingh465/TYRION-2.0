@@ -19,6 +19,24 @@ services:
         value: tyrion-2-0
       - key: PINECONE_NAMESPACE
         value: default
+      - key: DATABASE_URL
+        sync: false
+      - key: BACKEND_API_KEY
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: SESSION_TTL_MINUTES
+        value: "120"
+      - key: ALLOWED_ORIGINS
+        value: "https://tyrion-ai.streamlit.app"
+      - key: RATE_LIMIT_REQUESTS_PER_MINUTE
+        value: "60"
+      - key: MAX_FILES_PER_UPLOAD
+        value: "10"
+      - key: MAX_ACTIVE_DOCS_PER_SESSION
+        value: "25"
+      - key: HIDE_API_DOCS
+        value: "true"
       - key: LLM_MODEL
         value: nvidia/nemotron-3.5-super-vl-120b-a12b
       - key: EMBEDDING_MODEL

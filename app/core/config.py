@@ -45,6 +45,19 @@ class Settings(BaseSettings):
     PINECONE_INDEX_NAME: str = "tyrion-2-0"
     PINECONE_NAMESPACE: str = "default"
 
+    # Database & Multi-Tenant Session Isolation
+    DATABASE_URL: str = ""
+    SESSION_TTL_MINUTES: int = 120
+
+    # Security Hardening
+    BACKEND_API_KEY: str = ""
+    ADMIN_API_KEY: str = ""
+    ALLOWED_ORIGINS: str = "*"
+    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 60
+    MAX_FILES_PER_UPLOAD: int = 10
+    MAX_ACTIVE_DOCS_PER_SESSION: int = 25
+    HIDE_API_DOCS: bool = False
+
     # Models & Endpoints
     LLM_BASE_URL: str | None = None
     LLM_MODEL: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"

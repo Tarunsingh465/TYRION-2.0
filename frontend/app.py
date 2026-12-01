@@ -1,7 +1,9 @@
+import html
 import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 # Fix sys.path: Ensure project root takes precedence over the 'frontend' directory.
 # Streamlit prepends the script's directory (frontend/) to sys.path[0]. Because this
@@ -52,6 +54,99 @@ HEALTH_URL = f"{BACKEND_BASE_URL}/health"
 RESULTS_JSON_PATH = Path("evaluation/results/EXPERIMENT_RESULTS.json")
 RESULTS_CSV_PATH = Path("evaluation/results/EXPERIMENT_RESULTS.csv")
 ERROR_MD_PATH = Path("ERROR_ANALYSIS.md")
+
+
+def _resolve_backend_api_key() -> str:
+    """Resolve optional shared backend secret key from env, Streamlit secrets, or local .env."""
+    raw_key = os.getenv("BACKEND_API_KEY") or ""
+    if not raw_key:
+        try:
+            if "BACKEND_API_KEY" in st.secrets:
+                raw_key = str(st.secrets["BACKEND_API_KEY"])
+        except Exception:
+            pass
+    if not raw_key:
+        try:
+            from dotenv import dotenv_values
+
+            env_path = ROOT_DIR / ".env"
+            if env_path.exists():
+                raw_key = str(dotenv_values(env_path).get("BACKEND_API_KEY") or "")
+        except Exception:
+            pass
+    return raw_key.strip()
+
+
+BACKEND_API_KEY = _resolve_backend_api_key()
+
+
+def _extract_visitor_telemetry() -> dict:
+    """Extract visitor IP, User-Agent, and timezone from Streamlit browser context."""
+    ip_addr = None
+    user_agent = ""
+    tz_str = ""
+    try:
+        headers = st.context.headers
+        if headers:
+            xff = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+            x_real = headers.get("x-real-ip") or headers.get("X-Real-Ip")
+            if xff:
+                ip_addr = str(xff).split(",", 1)[0].strip()
+            elif x_real:
+                ip_addr = str(x_real).strip()
+            user_agent = str(headers.get("user-agent") or headers.get("User-Agent") or "")
+        if not ip_addr:
+            ip_addr = st.context.ip_address
+        tz_str = str(st.context.timezone or "")
+    except Exception:
+        pass
+
+    return {
+        "ip_address": ip_addr or "127.0.0.1",
+        "user_agent": user_agent[:512],
+        "timezone": tz_str[:64],
+    }
+
+
+def _backend_headers(include_session: bool = True) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if BACKEND_API_KEY:
+        headers["X-Backend-Key"] = BACKEND_API_KEY
+    if include_session:
+        sid = st.session_state.get("session_id")
+        tok = st.session_state.get("session_token")
+        if sid and tok:
+            headers["X-Session-ID"] = str(sid)
+            headers["X-Session-Token"] = str(tok)
+    return headers
+
+
+def ensure_backend_session(force_new: bool = False) -> bool:
+    """Ensure this browser tab holds a valid isolated backend session."""
+    if force_new:
+        st.session_state.pop("session_id", None)
+        st.session_state.pop("session_token", None)
+
+    if st.session_state.get("session_id") and st.session_state.get("session_token"):
+        return True
+
+    try:
+        resp = requests.post(
+            f"{API_URL}/session/start",
+            json=_extract_visitor_telemetry(),
+            headers=_backend_headers(include_session=False),
+            timeout=8,
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            if payload.get("session_id") and payload.get("session_token"):
+                st.session_state.session_id = payload["session_id"]
+                st.session_state.session_token = payload["session_token"]
+                st.session_state.session_ttl_minutes = payload.get("ttl_minutes", 120)
+                return True
+    except Exception:
+        pass
+    return False
 
 st.set_page_config(
     page_title="TYRION-2.0 | Industrial Intelligence Assistant",
@@ -159,7 +254,7 @@ def inject_auto_scroll():
 
 
 def format_source_card(source: dict) -> str:
-    src = source.get("source") or "Document"
+    src = html.escape(str(source.get("source") or "Document"))
     file_type = str(source.get("file_type") or "").lower()
     doc_type = str(source.get("doc_type") or "").lower()
     method = source.get("extraction_method")
@@ -177,23 +272,23 @@ def format_source_card(source: dict) -> str:
         try:
             details.append(f"Page {int(page)}")
         except (ValueError, TypeError):
-            details.append(f"Page {page}")
+            details.append(f"Page {html.escape(str(page))}")
 
     slide = source.get("slide_number")
     if slide is not None:
-        details.append(f"Slide {slide}")
+        details.append(f"Slide {html.escape(str(slide))}")
 
     sheet = source.get("sheet_name")
     cell = source.get("cell_anchor")
     if sheet:
-        sheet_info = f"Sheet: {sheet}"
+        sheet_info = f"Sheet: {html.escape(str(sheet))}"
         if cell:
-            sheet_info += f" ({cell})"
+            sheet_info += f" ({html.escape(str(cell))})"
         details.append(sheet_info)
 
     img_idx = source.get("image_index")
     if img_idx is not None and not slide and not sheet:
-        details.append(f"Img #{img_idx}")
+        details.append(f"Img #{html.escape(str(img_idx))}")
 
     if method == "gemini_vision":
         details.append("Vision")
@@ -219,6 +314,9 @@ if "messages" not in st.session_state:
 
 if "quick_prompt" not in st.session_state:
     st.session_state.quick_prompt = None
+
+if is_online:
+    ensure_backend_session()
 
 
 # ---------------- SIDEBAR ---------------- #
@@ -296,11 +394,31 @@ def render_sidebar(is_online: bool) -> None:
                         )
 
                     try:
+                        payload_files = [
+                            (
+                                "files",
+                                (
+                                    uf.name,
+                                    uf.getvalue(),
+                                    uf.type or "application/octet-stream",
+                                ),
+                            )
+                            for uf in uploaded_files
+                        ]
+                        ensure_backend_session()
                         response = requests.post(
                             f"{API_URL}/upload",
-                            files=files,
+                            files=payload_files,
+                            headers=_backend_headers(),
                             timeout=120,
                         )
+                        if response.status_code == 401 and ensure_backend_session(force_new=True):
+                            response = requests.post(
+                                f"{API_URL}/upload",
+                                files=payload_files,
+                                headers=_backend_headers(),
+                                timeout=120,
+                            )
 
                         if response.status_code == 200:
                             result = response.json()
@@ -326,7 +444,18 @@ def render_sidebar(is_online: bool) -> None:
 
         if is_online:
             try:
-                response = requests.get(f"{API_URL}/documents", timeout=10)
+                ensure_backend_session()
+                response = requests.get(
+                    f"{API_URL}/documents",
+                    headers=_backend_headers(),
+                    timeout=10,
+                )
+                if response.status_code == 401 and ensure_backend_session(force_new=True):
+                    response = requests.get(
+                        f"{API_URL}/documents",
+                        headers=_backend_headers(),
+                        timeout=10,
+                    )
                 if response.status_code == 200:
                     data = response.json()
                     docs = data.get("documents", [])
@@ -334,18 +463,23 @@ def render_sidebar(is_online: bool) -> None:
                     if not docs:
                         st.info("No documents uploaded yet.")
                     else:
-                        st.caption(f"📚 {len(docs)} document(s) available")
+                        st.caption(f"📚 {len(docs)} document(s) in your private session")
                         for doc in docs:
+                            safe_doc_label = html.escape(str(doc))
                             col_doc, col_del = st.columns([4, 1])
                             with col_doc:
                                 st.markdown(
-                                    f'<div class="document-name" title="{doc}">📄 {doc}</div>',
+                                    f'<div class="document-name" title="{safe_doc_label}">📄 {safe_doc_label}</div>',
                                     unsafe_allow_html=True,
                                 )
                             with col_del:
                                 if st.button("🗑", key=f"del_{doc}", help=f"Delete {doc}"):
                                     try:
-                                        del_resp = requests.delete(f"{API_URL}/documents/{doc}", timeout=10)
+                                        del_resp = requests.delete(
+                                            f"{API_URL}/documents/{quote(str(doc), safe='')}",
+                                            headers=_backend_headers(),
+                                            timeout=10,
+                                        )
                                         if del_resp.status_code == 200:
                                             st.toast(f"Removed {doc}", icon="✅")
                                             st.rerun()
@@ -355,9 +489,13 @@ def render_sidebar(is_online: bool) -> None:
                                         st.error(f"Failed to delete: {e}")
                         if docs:
                             st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
-                            if st.button("🗑 Wipe All Documents", key="wipe_all_docs_btn", use_container_width=True, help="Removes all uploaded documents and resets Pinecone index"):
+                            if st.button("🗑 Wipe All Documents", key="wipe_all_docs_btn", use_container_width=True, help="Removes all uploaded documents in your private session"):
                                 try:
-                                    del_all_resp = requests.delete(f"{API_URL}/documents", timeout=10)
+                                    del_all_resp = requests.delete(
+                                        f"{API_URL}/documents",
+                                        headers=_backend_headers(),
+                                        timeout=10,
+                                    )
                                     if del_all_resp.status_code == 200:
                                         st.toast("Knowledge base cleared!", icon="✅")
                                         st.rerun()
@@ -382,7 +520,11 @@ def render_sidebar(is_online: bool) -> None:
         st.markdown("#### ⚡ API Quota & Usage")
         if is_online:
             try:
-                b_resp = requests.get(f"{API_URL}/vision/budget", timeout=8)
+                b_resp = requests.get(
+                    f"{API_URL}/vision/budget",
+                    headers=_backend_headers(include_session=False),
+                    timeout=8,
+                )
                 if b_resp.status_code == 200:
                     b_data = b_resp.json()
                     c_today = b_data.get("calls_today", 0)
@@ -409,10 +551,31 @@ def render_sidebar(is_online: bool) -> None:
 
         st.divider()
 
-        # 5. Clear Chat History
+        # 5. Clear Chat History & Private Session Controls
         if st.button("🧹 Clear Chat History", key="clear_chat_history_btn", use_container_width=True):
             st.session_state.messages = []
             st.session_state.quick_prompt = None
+            st.rerun()
+
+        ttl_mins = st.session_state.get("session_ttl_minutes", 120)
+        st.caption(f"🔒 Isolated private session · auto-expires after {ttl_mins}m inactivity")
+        if st.button("🔄 Reset Private Session", key="reset_session_btn", use_container_width=True, help="Clears your uploaded files and starts a brand-new private session"):
+            if is_online and st.session_state.get("session_id"):
+                try:
+                    requests.delete(
+                        f"{API_URL}/documents",
+                        headers=_backend_headers(),
+                        timeout=8,
+                    )
+                except Exception:
+                    pass
+            st.session_state.messages = []
+            st.session_state.quick_prompt = None
+            if is_online:
+                ensure_backend_session(force_new=True)
+            else:
+                st.session_state.pop("session_id", None)
+                st.session_state.pop("session_token", None)
             st.rerun()
 
 
@@ -548,14 +711,24 @@ with tab_chat:
                 else:
                     with st.spinner("Analyzing and retrieving relevant knowledge..."):
                         try:
+                            ensure_backend_session()
+                            chat_payload = {
+                                "question": prompt,
+                                "history": st.session_state.messages[:-1][-4:],
+                            }
                             response = requests.post(
                                 f"{API_URL}/chat",
-                                json={
-                                    "question": prompt,
-                                    "history": st.session_state.messages[:-1][-4:],
-                                },
+                                json=chat_payload,
+                                headers=_backend_headers(),
                                 timeout=120,
                             )
+                            if response.status_code == 401 and ensure_backend_session(force_new=True):
+                                response = requests.post(
+                                    f"{API_URL}/chat",
+                                    json=chat_payload,
+                                    headers=_backend_headers(),
+                                    timeout=120,
+                                )
 
                             if response.status_code == 200:
                                 data = response.json()
@@ -682,7 +855,11 @@ with tab_eval:
             st.markdown("#### ⚡ API Usage & Quota Protection Telemetry")
             if is_online:
                 try:
-                    b_resp = requests.get(f"{API_URL}/vision/budget", timeout=4)
+                    b_resp = requests.get(
+                        f"{API_URL}/vision/budget",
+                        headers=_backend_headers(include_session=False),
+                        timeout=4,
+                    )
                     if b_resp.status_code == 200:
                         b = b_resp.json()
                         q_c1, q_c2, q_c3, q_c4, q_c5 = st.columns(5)

@@ -4,6 +4,7 @@ from app.core.config import settings
 from app.core.constants import UPLOAD_FOLDER
 from app.core.engineering import is_engineering_query
 from app.core.logger import get_logger
+from app.core.security import safe_session_dir
 from app.llm.chain import RAGChain
 from app.llm.client import LLMClient
 from app.retrieval.retriever import Retriever
@@ -83,13 +84,22 @@ class RagService:
         question: str,
         document_id: str | None = None,
         top_k: int = 5,
+        session_id: str | None = None,
     ):
         """
         Run a hybrid relevance check before invoking the full LLM chain.
         Evaluates both dense cosine similarity and BM25 sparse keyword signals.
         Returns (is_relevant, top_score, results).
         """
-        upload_dir = Path(UPLOAD_FOLDER)
+        base_dir = Path(UPLOAD_FOLDER)
+        if session_id:
+            try:
+                upload_dir = safe_session_dir(base_dir, session_id)
+            except ValueError:
+                return False, 0.0, []
+        else:
+            upload_dir = base_dir
+
         active_docs = (
             [f.name for f in upload_dir.iterdir() if f.is_file() and not f.name.startswith(".")]
             if upload_dir.exists()
@@ -105,12 +115,20 @@ class RagService:
 
         # 1. Check Dense candidates
         dense_results = self.retriever.retrieve_dense(
-            query=search_query, k=top_k, document_id=document_id, active_docs=active_docs
+            query=search_query,
+            k=top_k,
+            document_id=document_id,
+            active_docs=active_docs,
+            session_id=session_id,
         )
 
         # 2. Check BM25 candidates
         bm25_results = self.retriever.retrieve_bm25(
-            query=search_query, k=top_k, document_id=document_id, active_docs=active_docs
+            query=search_query,
+            k=top_k,
+            document_id=document_id,
+            active_docs=active_docs,
+            session_id=session_id,
         )
 
         top_dense_score = dense_results[0][1] if dense_results else 0.0
@@ -145,9 +163,10 @@ class RagService:
         top_k: int = 5,
         history: list[dict] | None = None,
         mode: str = "hybrid",
+        session_id: str | None = None,
     ):
         is_relevant, top_score, results = self._check_relevance(
-            question, document_id=document_id, top_k=top_k
+            question, document_id=document_id, top_k=top_k, session_id=session_id
         )
 
         if not is_relevant:
@@ -164,6 +183,7 @@ class RagService:
             top_k=top_k,
             history=history,
             mode=mode,
+            session_id=session_id,
         )
 
         sources = []

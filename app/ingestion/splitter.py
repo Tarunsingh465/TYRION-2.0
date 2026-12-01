@@ -98,6 +98,7 @@ class DocumentSplitter:
         documents: List[Document],
         document_id: Optional[str] = None,
         version_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
         Split LangChain documents into chunks while preserving full provenance metadata.
@@ -116,7 +117,12 @@ class DocumentSplitter:
             # Maintain existing metadata from extractors, then augment with chunk provenance
             meta = dict(chunk.metadata)
             doc_file = meta.get("file_name") or meta.get("source") or "doc"
-            deterministic_id = f"{doc_file}_{self.strategy_name}_{index}"
+            effective_session = session_id or meta.get("session_id")
+            if effective_session:
+                deterministic_id = f"{effective_session}_{doc_file}_{self.strategy_name}_{index}"
+                meta["session_id"] = effective_session
+            else:
+                deterministic_id = f"{doc_file}_{self.strategy_name}_{index}"
             meta.update(
                 {
                     "chunk_id": deterministic_id,

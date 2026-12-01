@@ -37,6 +37,30 @@ class ChatRequest(BaseModel):
     )
 
 
+class SessionStartRequest(BaseModel):
+    """
+    Request model for starting an isolated browser session.
+    """
+
+    ip_address: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Client IP forwarded by frontend proxy/context",
+    )
+
+    user_agent: str | None = Field(
+        default=None,
+        max_length=512,
+        description="Client browser User-Agent",
+    )
+
+    timezone: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Client timezone",
+    )
+
+
 class DeleteDocumentRequest(BaseModel):
     """
     Delete a document from vector database.

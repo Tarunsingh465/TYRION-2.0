@@ -27,6 +27,13 @@ class TestFrontendChatLayout(unittest.TestCase):
         def mock_post(url, *args, **kwargs):
             m = MagicMock()
             m.status_code = 200
+            if "session/start" in url:
+                m.json.return_value = {
+                    "session_id": "test-session-1234",
+                    "session_token": "test-token-secret",
+                    "ttl_minutes": 120,
+                }
+                return m
             q = kwargs.get("json", {}).get("question", "Unknown")
             m.json.return_value = {
                 "answer": f"Simulated technical answer for '{q}'.",
@@ -120,6 +127,13 @@ class TestFrontendSidebarLayout(unittest.TestCase):
         def mock_post(url, *args, **kwargs):
             m = MagicMock()
             m.status_code = 200
+            if "session/start" in url:
+                m.json.return_value = {
+                    "session_id": "test-session-1234",
+                    "session_token": "test-token-secret",
+                    "ttl_minutes": 120,
+                }
+                return m
             q = kwargs.get("json", {}).get("question", "Unknown")
             m.json.return_value = {
                 "answer": f"Simulated technical answer for '{q}'.",
@@ -132,7 +146,7 @@ class TestFrontendSidebarLayout(unittest.TestCase):
 
     def test_sidebar_single_rendering_initial_load(self):
         """Verify each sidebar section renders exactly once on initial load."""
-        with patch("requests.get", side_effect=self.mock_get):
+        with patch("requests.get", side_effect=self.mock_get), patch("requests.post", side_effect=self.mock_post):
             at = AppTest.from_file(APP_PATH).run()
 
             # 1. File Uploader: exactly 1 instance with key 'sidebar_file_uploader'
@@ -194,7 +208,7 @@ class TestFrontendSidebarLayout(unittest.TestCase):
                 m.json.return_value = {"documents": []}
             return m
 
-        with patch("requests.get", side_effect=mock_get_empty):
+        with patch("requests.get", side_effect=mock_get_empty), patch("requests.post", side_effect=self.mock_post):
             at = AppTest.from_file(APP_PATH).run()
 
             self.assertEqual(len(at.sidebar.file_uploader), 1)
@@ -245,7 +259,9 @@ class TestFrontendSidebarLayout(unittest.TestCase):
             m.status_code = 200
             return m
 
-        with patch("requests.get", side_effect=self.mock_get), patch("requests.delete", side_effect=mock_delete):
+        with patch("requests.get", side_effect=self.mock_get), \
+             patch("requests.post", side_effect=self.mock_post), \
+             patch("requests.delete", side_effect=mock_delete):
             at = AppTest.from_file(APP_PATH).run()
             del_btn = [b for b in at.sidebar.button if b.key == "del_industrial_turbine_manual.pdf"][0]
             del_btn.click().run()
@@ -256,7 +272,7 @@ class TestFrontendSidebarLayout(unittest.TestCase):
 
     def test_sidebar_upload_action_no_file(self):
         """Verify clicking Upload & Index without files maintains singleton layout."""
-        with patch("requests.get", side_effect=self.mock_get):
+        with patch("requests.get", side_effect=self.mock_get), patch("requests.post", side_effect=self.mock_post):
             at = AppTest.from_file(APP_PATH).run()
             up_btn = [b for b in at.sidebar.button if b.key == "upload_index_btn"][0]
             up_btn.click().run()
@@ -341,8 +357,19 @@ class TestFrontendCloudBackendConfig(unittest.TestCase):
                 m.json.return_value = {}
             return m
 
+        def mock_post(url, *args, **kwargs):
+            m = MagicMock()
+            m.status_code = 200
+            m.json.return_value = {
+                "session_id": "test-session-cfg",
+                "session_token": "test-token-cfg",
+                "ttl_minutes": 120,
+            }
+            return m
+
         with patch.dict(os.environ, {"BACKEND_URL": "https://tyrion-api.onrender.com/api/v1/"}), \
-             patch("requests.get", side_effect=mock_get):
+             patch("requests.get", side_effect=mock_get), \
+             patch("requests.post", side_effect=mock_post):
             AppTest.from_file(APP_PATH).run()
 
         self.assertIn("https://tyrion-api.onrender.com/health", captured_urls)
@@ -366,8 +393,19 @@ class TestFrontendCloudBackendConfig(unittest.TestCase):
                 m.json.return_value = {}
             return m
 
+        def mock_post(url, *args, **kwargs):
+            m = MagicMock()
+            m.status_code = 200
+            m.json.return_value = {
+                "session_id": "test-session-wake",
+                "session_token": "test-token-wake",
+                "ttl_minutes": 120,
+            }
+            return m
+
         with patch.dict(os.environ, {"BACKEND_URL": "https://tyrion-api.onrender.com"}), \
-             patch("requests.get", side_effect=mock_get):
+             patch("requests.get", side_effect=mock_get), \
+             patch("requests.post", side_effect=mock_post):
             at = AppTest.from_file(APP_PATH).run()
             wake_btns = [b for b in at.sidebar.button if b.key == "wake_backend_btn"]
             self.assertEqual(len(wake_btns), 1, "Remote offline sidebar must expose Wake / Retry Backend button.")
@@ -376,6 +414,46 @@ class TestFrontendCloudBackendConfig(unittest.TestCase):
             at2 = wake_btns[0].click().run()
             self.assertEqual(at2.error, [])
             self.assertTrue(any(timeout and timeout >= 60.0 for _, timeout in calls))
+
+    def test_frontend_sends_session_and_backend_headers_and_escapes_xss(self):
+        """Verify frontend sends X-Session-ID, X-Session-Token, X-Backend-Key and escapes malicious filenames."""
+        captured_headers = []
+
+        def mock_get(url, *args, **kwargs):
+            captured_headers.append((url, kwargs.get("headers", {})))
+            m = MagicMock()
+            m.status_code = 200
+            if "documents" in url:
+                m.json.return_value = {"documents": ['<script>alert(1)</script>.pdf']}
+            elif "vision/budget" in url:
+                m.json.return_value = {}
+            return m
+
+        def mock_post(url, *args, **kwargs):
+            captured_headers.append((url, kwargs.get("headers", {})))
+            m = MagicMock()
+            m.status_code = 200
+            m.json.return_value = {
+                "session_id": "sess-xss-1234",
+                "session_token": "tok-xss-secret",
+                "ttl_minutes": 120,
+            }
+            return m
+
+        with patch.dict(os.environ, {"BACKEND_API_KEY": "secret-gateway-key"}), \
+             patch("requests.get", side_effect=mock_get), \
+             patch("requests.post", side_effect=mock_post):
+            at = AppTest.from_file(APP_PATH).run()
+
+        doc_reqs = [h for url, h in captured_headers if "documents" in url]
+        self.assertTrue(doc_reqs)
+        self.assertEqual(doc_reqs[0].get("X-Session-ID"), "sess-xss-1234")
+        self.assertEqual(doc_reqs[0].get("X-Session-Token"), "tok-xss-secret")
+        self.assertEqual(doc_reqs[0].get("X-Backend-Key"), "secret-gateway-key")
+
+        sidebar_html = " ".join(m.value for m in at.sidebar.markdown)
+        self.assertNotIn("<script>alert(1)</script>", sidebar_html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;.pdf", sidebar_html)
 
 
 if __name__ == "__main__":

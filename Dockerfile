@@ -17,7 +17,7 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 COPY . .
 
 # Ensure writable runtime directories exist
-RUN mkdir -p data/uploads logs .cache/vision .cache/embeddings
+RUN mkdir -p data/uploads data/bm25 logs .cache/vision .cache/embeddings
 
 EXPOSE 8000
 

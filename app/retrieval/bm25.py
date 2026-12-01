@@ -24,13 +24,16 @@ Where:
 import json
 import math
 import re
+import threading
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
 
 from langchain_core.documents import Document
 
+from app.core.constants import BM25_FOLDER
 from app.core.logger import get_logger
+from app.core.security import is_valid_session_id
 
 logger = get_logger()
 
@@ -200,10 +203,11 @@ class BM25Index:
         top_k: int = 5,
         active_documents: Optional[List[str]] = None,
         document_id: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> List[Tuple[Document, float]]:
         """
         Searches the BM25 index and returns top-K (Document, score) pairs.
-        Strictly enforces active-document filtering to prevent data leakage.
+        Strictly enforces active-document and session filtering to prevent data leakage.
         """
         if not self.corpus:
             return []
@@ -229,6 +233,10 @@ class BM25Index:
         for cid in candidate_chunk_ids:
             item = self.corpus[cid]
             meta = item["metadata"]
+
+            # Filter 0: Session ID check (defense in depth)
+            if session_id and meta.get("session_id") != session_id:
+                continue
 
             # Filter 1: Document ID check
             if document_id and meta.get("document_id") != document_id:
@@ -317,4 +325,74 @@ class BM25Index:
             logger.info(f"Loaded BM25 index with {len(self.corpus)} chunks from '{self.storage_path.name}'.")
         except Exception as e:
             logger.warning(f"Failed to load BM25 index from '{self.storage_path}': {e}")
+
+
+class BM25Manager:
+    """
+    Thread-safe singleton registry providing isolated BM25Index instances per session_id.
+    Prevents cross-user keyword leakage and keeps IngestService and Retriever synchronized.
+    """
+
+    _instance = None
+    _lock = threading.Lock()
+
+    def __new__(cls):
+        if cls._instance is None:
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._indexes: dict[str, BM25Index] = {}
+                    cls._instance._map_lock = threading.Lock()
+        return cls._instance
+
+    def _path_for_session(self, session_id: str) -> Path:
+        if not is_valid_session_id(session_id):
+            raise ValueError("Invalid session_id for BM25 index.")
+        base = Path(BM25_FOLDER)
+        base.mkdir(parents=True, exist_ok=True)
+        return base / f"{session_id.strip()}.json"
+
+    def get_index(self, session_id: Optional[str] = None) -> BM25Index:
+        if not session_id:
+            return BM25Index()
+        sid = session_id.strip()
+        with self._map_lock:
+            idx = self._indexes.get(sid)
+            if idx is None:
+                idx = BM25Index(storage_path=self._path_for_session(sid))
+                self._indexes[sid] = idx
+            return idx
+
+    def delete_session_index(self, session_id: str) -> None:
+        if not is_valid_session_id(session_id):
+            return
+        sid = session_id.strip()
+        with self._map_lock:
+            idx = self._indexes.pop(sid, None)
+            if idx is not None:
+                idx.clear()
+            else:
+                path = self._path_for_session(sid)
+                if path.exists():
+                    path.unlink(missing_ok=True)
+
+    def clear_all(self) -> int:
+        """Delete all session BM25 indexes in memory and under BM25_FOLDER."""
+        removed = 0
+        with self._map_lock:
+            for idx in self._indexes.values():
+                idx.clear()
+                removed += 1
+            self._indexes.clear()
+
+            base = Path(BM25_FOLDER)
+            if base.exists():
+                for json_file in base.glob("*.json"):
+                    try:
+                        json_file.unlink(missing_ok=True)
+                        removed += 1
+                    except Exception:
+                        pass
+        return removed
+
 

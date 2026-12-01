@@ -84,6 +84,7 @@ MAX_CHUNK_SIZE = 2000
 MAX_FILE_SIZE_MB = 20
 
 UPLOAD_FOLDER = "data/uploads"
+BM25_FOLDER = "data/bm25"
 
 # ==========================================
 # Status Messages

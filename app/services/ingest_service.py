@@ -1,10 +1,16 @@
 from pathlib import Path
+import shutil
+from typing import Optional
 
 from fastapi import HTTPException, UploadFile
 
-from app.core.constants import UPLOAD_FOLDER
+from app.core.config import settings
+from app.core.constants import MAX_FILE_SIZE_MB, UPLOAD_FOLDER
 from app.core.logger import get_logger
+from app.core.security import safe_session_dir, safe_session_file
 from app.ingestion.pipeline import IngestionPipeline
+from app.retrieval.bm25 import BM25Manager
+from app.services.session_service import SessionService
 from app.vision.quota_manager import get_quota_manager
 
 logger = get_logger()
@@ -14,44 +20,102 @@ class IngestService:
 
     def __init__(self):
         self.pipeline = IngestionPipeline()
+        self.session_service = SessionService()
+
+    def _resolve_upload_dir(self, session_id: Optional[str]) -> Path:
+        base_dir = Path(UPLOAD_FOLDER)
+        if session_id:
+            return safe_session_dir(base_dir, session_id)
+        return base_dir
 
     async def ingest_documents(
         self,
         files: list[UploadFile],
+        session_id: Optional[str] = None,
+        expires_at_epoch: Optional[int] = None,
     ):
         get_quota_manager().reset_upload_session()
-        upload_dir = Path(UPLOAD_FOLDER)
-        upload_dir.mkdir(parents=True, exist_ok=True)
 
-        paths = []
+        if len(files) > settings.MAX_FILES_PER_UPLOAD:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Too many files in one upload (max {settings.MAX_FILES_PER_UPLOAD}).",
+            )
+
+        try:
+            upload_dir = self._resolve_upload_dir(session_id)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        existing_docs = set(self.list_documents(session_id=session_id))
+        max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+
+        paths: list[Path] = []
+        newly_created_paths: list[Path] = []
 
         for file in files:
-
             if not file.filename:
                 raise HTTPException(
                     status_code=400,
                     detail="Upload contained a file with no filename.",
                 )
 
-            safe_filename = Path(file.filename).name
-            file_path = upload_dir / safe_filename
+            try:
+                if session_id:
+                    file_path = safe_session_file(Path(UPLOAD_FOLDER), session_id, file.filename)
+                else:
+                    safe_filename = Path(file.filename).name.strip()
+                    if not safe_filename or safe_filename in {".", ".."} or safe_filename.startswith("."):
+                        raise ValueError("Invalid filename.")
+                    file_path = upload_dir / safe_filename
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+
+            if file_path.name not in existing_docs and len(existing_docs) + len(paths) >= settings.MAX_ACTIVE_DOCS_PER_SESSION:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Session document limit reached (max {settings.MAX_ACTIVE_DOCS_PER_SESSION} files). Please remove unused documents first.",
+                )
 
             content = await file.read()
+            if not content:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Uploaded file '{file_path.name}' is empty.",
+                )
+            if len(content) > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File '{file_path.name}' exceeds the {MAX_FILE_SIZE_MB} MB size limit.",
+                )
 
+            existed_before = file_path.exists()
             with open(file_path, "wb") as buffer:
                 buffer.write(content)
 
-            logger.success(
-                f"Saved: {safe_filename}"
-            )
-
+            logger.success(f"Saved: {file_path.name}")
             paths.append(file_path)
+            if not existed_before:
+                newly_created_paths.append(file_path)
 
         try:
-            return self.pipeline.ingest(paths)
+            if session_id is not None:
+                result = self.pipeline.ingest(
+                    paths,
+                    session_id=session_id,
+                    expires_at_epoch=expires_at_epoch,
+                )
+            else:
+                result = self.pipeline.ingest(paths)
+
+            if session_id:
+                svc = getattr(self, "session_service", None) or SessionService()
+                svc.log_documents(session_id, result.get("document_records", []))
+
+            return result
         except ValueError as e:
-            # Clean up uploaded files on validation error to prevent orphaned files
-            for p in paths:
+            for p in newly_created_paths:
                 try:
                     p.unlink(missing_ok=True)
                 except Exception:
@@ -59,16 +123,19 @@ class IngestService:
             logger.error(f"Ingestion failed with validation error: {e}")
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
-            for p in paths:
+            for p in newly_created_paths:
                 try:
                     p.unlink(missing_ok=True)
                 except Exception:
                     pass
             logger.error(f"Ingestion failed with unexpected error: {e}")
-            raise HTTPException(status_code=500, detail=f"Ingestion failed: {e}")
+            raise HTTPException(status_code=500, detail="Document ingestion failed.")
 
-    def list_documents(self) -> list[str]:
-        upload_dir = Path(UPLOAD_FOLDER)
+    def list_documents(self, session_id: Optional[str] = None) -> list[str]:
+        try:
+            upload_dir = self._resolve_upload_dir(session_id)
+        except ValueError:
+            return []
         if not upload_dir.exists():
             return []
         return sorted(
@@ -79,10 +146,16 @@ class IngestService:
             ]
         )
 
-    def delete_document(self, document_name: str) -> bool:
-        safe_name = Path(document_name).name
-        upload_dir = Path(UPLOAD_FOLDER)
-        file_path = upload_dir / safe_name
+    def delete_document(self, document_name: str, session_id: Optional[str] = None) -> bool:
+        try:
+            if session_id:
+                file_path = safe_session_file(Path(UPLOAD_FOLDER), session_id, document_name)
+                safe_name = file_path.name
+            else:
+                safe_name = Path(document_name).name
+                file_path = Path(UPLOAD_FOLDER) / safe_name
+        except ValueError:
+            return False
 
         file_deleted = False
         if file_path.exists() and file_path.is_file():
@@ -91,32 +164,35 @@ class IngestService:
             logger.info(f"Deleted local file: {safe_name}")
 
         try:
-            self.pipeline.vector_store.index.delete(
-                filter={"file_name": {"$eq": safe_name}}
-            )
-            # Also purge by source metadata if indexed with full path or basename
-            self.pipeline.vector_store.index.delete(
-                filter={"source": {"$eq": safe_name}}
-            )
+            if session_id:
+                self.pipeline.vector_store.delete_document_for_session(safe_name, session_id=session_id)
+            else:
+                self.pipeline.vector_store.index.delete(filter={"file_name": {"$eq": safe_name}})
+                self.pipeline.vector_store.index.delete(filter={"source": {"$eq": safe_name}})
             logger.info(f"Deleted vectors for '{safe_name}' from Pinecone")
         except Exception as e:
-            logger.warning(
-                f"Could not delete vectors from Pinecone for {safe_name}: {e}"
-            )
+            logger.warning(f"Could not delete vectors from Pinecone for {safe_name}: {e}")
 
         try:
-            removed_bm25 = self.pipeline.bm25_index.remove_document_by_filename(safe_name)
+            if session_id:
+                removed_bm25 = BM25Manager().get_index(session_id).remove_document_by_filename(safe_name)
+            else:
+                removed_bm25 = self.pipeline.bm25_index.remove_document_by_filename(safe_name)
             logger.info(f"Removed {removed_bm25} chunk(s) from BM25 index for '{safe_name}'.")
         except Exception as e:
             logger.warning(f"Could not remove BM25 chunks for {safe_name}: {e}")
 
         return file_deleted
 
-    def delete_all_documents(self) -> int:
+    def delete_all_documents(self, session_id: Optional[str] = None) -> int:
         """
-        Deletes all uploaded documents locally and completely wipes the Pinecone index.
+        Delete all uploaded documents and vectors for the caller's session only.
         """
-        upload_dir = Path(UPLOAD_FOLDER)
+        try:
+            upload_dir = self._resolve_upload_dir(session_id)
+        except ValueError:
+            return 0
+
         count = 0
         if upload_dir.exists():
             for f in upload_dir.iterdir():
@@ -126,17 +202,30 @@ class IngestService:
                         count += 1
                     except Exception as e:
                         logger.warning(f"Failed to delete {f.name}: {e}")
+            if session_id:
+                try:
+                    shutil.rmtree(upload_dir, ignore_errors=True)
+                except Exception:
+                    pass
             logger.info(f"Deleted {count} local uploaded file(s).")
 
         try:
-            self.pipeline.vector_store.delete_all()
-            logger.success("Purged all vectors from Pinecone index.")
+            if session_id:
+                self.pipeline.vector_store.delete_by_session(session_id)
+                logger.success(f"Purged vectors for session {session_id[:8]}... from Pinecone.")
+            else:
+                self.pipeline.vector_store.delete_all()
+                logger.success("Purged all vectors from Pinecone index.")
         except Exception as e:
-            logger.warning(f"Could not purge Pinecone index: {e}")
+            logger.warning(f"Could not purge Pinecone vectors: {e}")
 
         try:
-            self.pipeline.bm25_index.clear()
-            logger.success("Cleared BM25 sparse index.")
+            if session_id:
+                BM25Manager().delete_session_index(session_id)
+                logger.success(f"Cleared BM25 sparse index for session {session_id[:8]}...")
+            else:
+                self.pipeline.bm25_index.clear()
+                logger.success("Cleared BM25 sparse index.")
         except Exception as e:
             logger.warning(f"Could not clear BM25 index: {e}")
 

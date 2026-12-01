@@ -236,5 +236,99 @@ class PineconeManager:
     def delete(self, ids: Sequence[str]):
         self.vector_store.delete(ids=list(ids))
 
+    def delete_document_for_session(
+        self,
+        file_name: str,
+        session_id: Optional[str] = None,
+    ) -> None:
+        """Delete vectors for a single filename, strictly scoped to session_id when provided."""
+        safe_name = Path(file_name).name
+        if session_id:
+            self.index.delete(
+                filter={
+                    "$and": [
+                        {"session_id": {"$eq": session_id}},
+                        {"file_name": {"$eq": safe_name}},
+                    ]
+                }
+            )
+            self.index.delete(
+                filter={
+                    "$and": [
+                        {"session_id": {"$eq": session_id}},
+                        {"source": {"$eq": safe_name}},
+                    ]
+                }
+            )
+        else:
+            self.index.delete(filter={"file_name": {"$eq": safe_name}})
+            self.index.delete(filter={"source": {"$eq": safe_name}})
+
+    def delete_by_session(self, session_id: str) -> None:
+        """Delete all Pinecone vectors belonging to a specific session."""
+        if not session_id:
+            return
+        self.index.delete(filter={"session_id": {"$eq": session_id}})
+
+    def delete_expired(self, before_epoch: int) -> None:
+        """Delete all Pinecone vectors whose expires_at timestamp is earlier than before_epoch."""
+        self.index.delete(filter={"expires_at": {"$lt": int(before_epoch)}})
+
+    def get_index_stats(self) -> dict:
+        """Return Pinecone index total vector count and per-namespace counts."""
+        stats = self.index.describe_index_stats()
+        raw_namespaces = getattr(stats, "namespaces", None)
+        if raw_namespaces is None and isinstance(stats, dict):
+            raw_namespaces = stats.get("namespaces", {})
+
+        ns_counts: dict[str, int] = {}
+        if raw_namespaces:
+            for ns_name, ns_info in raw_namespaces.items():
+                vec_count = getattr(ns_info, "vector_count", None)
+                if vec_count is None and isinstance(ns_info, dict):
+                    vec_count = ns_info.get("vector_count", 0)
+                ns_counts[str(ns_name)] = int(vec_count or 0)
+
+        total_count = getattr(stats, "total_vector_count", None)
+        if total_count is None and isinstance(stats, dict):
+            total_count = stats.get("total_vector_count", 0)
+
+        return {
+            "index_name": self.index_name,
+            "total_vector_count": int(total_count or 0),
+            "namespaces": ns_counts,
+        }
+
+    def wipe_all_vectors(self) -> dict:
+        """
+        Delete EVERY indexed vector across all namespaces in the Pinecone index.
+        """
+        stats_before = self.get_index_stats()
+        cleared_namespaces: list[str] = []
+
+        target_namespaces = list(stats_before["namespaces"].keys()) or [""]
+        for ns in target_namespaces:
+            try:
+                if ns:
+                    self.index.delete(delete_all=True, namespace=ns)
+                else:
+                    self.index.delete(delete_all=True)
+                cleared_namespaces.append(ns or "(default)")
+            except Exception as e:
+                if "404" in str(e) or "namespace not found" in str(e).lower():
+                    logger.debug(f"Namespace '{ns}' already empty during Pinecone wipe.")
+                else:
+                    raise
+
+        logger.warning(
+            f"Admin wiped all Pinecone vectors from index '{self.index_name}' "
+            f"(previous total={stats_before['total_vector_count']}, namespaces={cleared_namespaces})."
+        )
+        return {
+            "index_name": self.index_name,
+            "deleted_vector_count": stats_before["total_vector_count"],
+            "cleared_namespaces": cleared_namespaces,
+        }
+
     def delete_all(self):
-        self.index.delete(delete_all=True)
+        self.wipe_all_vectors()

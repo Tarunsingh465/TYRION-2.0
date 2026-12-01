@@ -71,6 +71,7 @@ data/ocr_output/*
 *.sqlite3
 data/.*_cache.json
 data/.*_index.json
+data/bm25/
 chroma/
 .chromadb/
 

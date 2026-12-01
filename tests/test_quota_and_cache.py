@@ -228,7 +228,8 @@ class TestQuotaAndCache(unittest.TestCase):
 
     def test_budget_api_endpoint(self):
         """Verify GET /api/v1/vision/budget returns real-time quota telemetry."""
-        response = self.client.get("/api/v1/vision/budget")
+        headers = {"X-Backend-Key": settings.BACKEND_API_KEY} if settings.BACKEND_API_KEY else {}
+        response = self.client.get("/api/v1/vision/budget", headers=headers)
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertIn("calls_today", data)

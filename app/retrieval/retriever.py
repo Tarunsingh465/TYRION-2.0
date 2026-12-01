@@ -17,7 +17,8 @@ from langchain_core.documents import Document
 from app.core.config import settings
 from app.core.constants import UPLOAD_FOLDER
 from app.core.logger import get_logger
-from app.retrieval.bm25 import BM25Index
+from app.core.security import safe_session_dir
+from app.retrieval.bm25 import BM25Index, BM25Manager
 from app.retrieval.hybrid import RetrievalDiagnostics, reciprocal_rank_fusion
 from app.vectorstore.pinecone import PineconeManager
 
@@ -34,9 +35,18 @@ class Retriever:
     def __init__(self):
         self.db = PineconeManager()
         self.bm25 = BM25Index()
+        self.bm25_manager = BM25Manager()
 
-    def _get_active_documents(self) -> List[str]:
-        upload_dir = Path(UPLOAD_FOLDER)
+    def _get_active_documents(self, session_id: Optional[str] = None) -> List[str]:
+        base_dir = Path(UPLOAD_FOLDER)
+        if session_id:
+            try:
+                upload_dir = safe_session_dir(base_dir, session_id)
+            except ValueError:
+                return []
+        else:
+            upload_dir = base_dir
+
         if not upload_dir.exists():
             return []
         return [
@@ -51,20 +61,31 @@ class Retriever:
         k: int = 5,
         document_id: Optional[str] = None,
         active_docs: Optional[List[str]] = None,
+        session_id: Optional[str] = None,
     ) -> List[Tuple[Document, float]]:
         """
         Retrieves top-k candidates using dense cosine similarity from Pinecone.
         """
-        active = active_docs if active_docs is not None else self._get_active_documents()
+        active = active_docs if active_docs is not None else self._get_active_documents(session_id=session_id)
         if not active:
             return []
 
         if document_id:
-            metadata_filter = {"document_id": {"$eq": document_id}}
+            doc_filter: dict = {"document_id": {"$eq": document_id}}
         elif len(active) == 1:
-            metadata_filter = {"file_name": {"$eq": active[0]}}
+            doc_filter = {"file_name": {"$eq": active[0]}}
         else:
-            metadata_filter = {"file_name": {"$in": active}}
+            doc_filter = {"file_name": {"$in": active}}
+
+        if session_id:
+            metadata_filter = {
+                "$and": [
+                    {"session_id": {"$eq": session_id}},
+                    doc_filter,
+                ]
+            }
+        else:
+            metadata_filter = doc_filter
 
         try:
             results = self.db.similarity_search_with_score(
@@ -83,19 +104,22 @@ class Retriever:
         k: int = 5,
         document_id: Optional[str] = None,
         active_docs: Optional[List[str]] = None,
+        session_id: Optional[str] = None,
     ) -> List[Tuple[Document, float]]:
         """
         Retrieves top-k candidates using Okapi BM25 sparse keyword matching.
         """
-        active = active_docs if active_docs is not None else self._get_active_documents()
+        active = active_docs if active_docs is not None else self._get_active_documents(session_id=session_id)
         if not active:
             return []
 
-        return self.bm25.search(
+        bm25_idx = self.bm25_manager.get_index(session_id) if session_id else self.bm25
+        return bm25_idx.search(
             query=query,
             top_k=k,
             active_documents=active,
             document_id=document_id,
+            session_id=session_id,
         )
 
     def retrieve_hybrid(
@@ -104,13 +128,14 @@ class Retriever:
         k: int = 5,
         document_id: Optional[str] = None,
         rrf_k: int = 60,
+        session_id: Optional[str] = None,
     ) -> Tuple[List[Tuple[Document, float]], RetrievalDiagnostics]:
         """
         Retrieves candidates from both Dense and Sparse pipelines and fuses
         them using Reciprocal Rank Fusion (RRF).
         """
         t0 = time.perf_counter()
-        active_docs = self._get_active_documents()
+        active_docs = self._get_active_documents(session_id=session_id)
 
         if not active_docs:
             diag = RetrievalDiagnostics(
@@ -131,6 +156,7 @@ class Retriever:
             k=candidate_k,
             document_id=document_id,
             active_docs=active_docs,
+            session_id=session_id,
         )
         t_dense_end = time.perf_counter()
         dense_lat = (t_dense_end - t_dense_start) * 1000.0
@@ -141,6 +167,7 @@ class Retriever:
             k=candidate_k,
             document_id=document_id,
             active_docs=active_docs,
+            session_id=session_id,
         )
         t_bm25_end = time.perf_counter()
         bm25_lat = (t_bm25_end - t_bm25_start) * 1000.0
@@ -173,6 +200,7 @@ class Retriever:
         k: Optional[int] = None,
         document_id: Optional[str] = None,
         mode: RetrievalMode = "hybrid",
+        session_id: Optional[str] = None,
     ) -> List[Document]:
         """
         Unified retrieval interface returning LangChain Document objects.
@@ -181,13 +209,13 @@ class Retriever:
         top_k = k or settings.TOP_K
 
         if mode == "dense":
-            scored = self.retrieve_dense(query=query, k=top_k, document_id=document_id)
+            scored = self.retrieve_dense(query=query, k=top_k, document_id=document_id, session_id=session_id)
             return [doc for doc, _ in scored]
         elif mode == "sparse":
-            scored = self.retrieve_bm25(query=query, k=top_k, document_id=document_id)
+            scored = self.retrieve_bm25(query=query, k=top_k, document_id=document_id, session_id=session_id)
             return [doc for doc, _ in scored]
         else:
-            fused, _ = self.retrieve_hybrid(query=query, k=top_k, document_id=document_id)
+            fused, _ = self.retrieve_hybrid(query=query, k=top_k, document_id=document_id, session_id=session_id)
             return [doc for doc, _ in fused]
 
     def retrieve_with_scores(
@@ -196,6 +224,7 @@ class Retriever:
         k: Optional[int] = None,
         document_id: Optional[str] = None,
         mode: RetrievalMode = "hybrid",
+        session_id: Optional[str] = None,
     ) -> List[Tuple[Document, float]]:
         """
         Retrieval interface returning (Document, score) tuples.
@@ -203,11 +232,11 @@ class Retriever:
         top_k = k or settings.TOP_K
 
         if mode == "dense":
-            return self.retrieve_dense(query=query, k=top_k, document_id=document_id)
+            return self.retrieve_dense(query=query, k=top_k, document_id=document_id, session_id=session_id)
         elif mode == "sparse":
-            return self.retrieve_bm25(query=query, k=top_k, document_id=document_id)
+            return self.retrieve_bm25(query=query, k=top_k, document_id=document_id, session_id=session_id)
         else:
-            fused, _ = self.retrieve_hybrid(query=query, k=top_k, document_id=document_id)
+            fused, _ = self.retrieve_hybrid(query=query, k=top_k, document_id=document_id, session_id=session_id)
             return fused
 
     def get_context(
@@ -216,8 +245,9 @@ class Retriever:
         k: Optional[int] = None,
         document_id: Optional[str] = None,
         mode: RetrievalMode = "hybrid",
+        session_id: Optional[str] = None,
     ) -> str:
-        docs = self.retrieve(query=query, k=k, document_id=document_id, mode=mode)
+        docs = self.retrieve(query=query, k=k, document_id=document_id, mode=mode, session_id=session_id)
         return "\n\n".join(doc.page_content for doc in docs)
 
     def get_sources(
@@ -226,8 +256,9 @@ class Retriever:
         k: Optional[int] = None,
         document_id: Optional[str] = None,
         mode: RetrievalMode = "hybrid",
+        session_id: Optional[str] = None,
     ) -> List[dict]:
-        docs = self.retrieve(query=query, k=k, document_id=document_id, mode=mode)
+        docs = self.retrieve(query=query, k=k, document_id=document_id, mode=mode, session_id=session_id)
         sources = []
         for doc in docs:
             sources.append(

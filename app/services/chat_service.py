@@ -1,19 +1,30 @@
 from pathlib import Path
+from typing import Optional
 
 from app.core.constants import UPLOAD_FOLDER
 from app.core.engineering import is_engineering_query
 from app.core.logger import get_logger
+from app.core.security import safe_session_dir
 from app.services.conversational_engine import match_conversational_intent
 from app.services.greeting_service import GreetingService
 from app.services.rag_service import RagService
+from app.services.session_service import SessionService
 from app.services.supervisor_service import SupervisorService
 
 logger = get_logger()
 
 
-def get_active_documents() -> list[str]:
-    """Return list of active document filenames currently stored in the knowledge base."""
-    upload_dir = Path(UPLOAD_FOLDER)
+def get_active_documents(session_id: Optional[str] = None) -> list[str]:
+    """Return active document filenames scoped strictly to session_id when provided."""
+    base_dir = Path(UPLOAD_FOLDER)
+    if session_id:
+        try:
+            upload_dir = safe_session_dir(base_dir, session_id)
+        except ValueError:
+            return []
+    else:
+        upload_dir = base_dir
+
     if not upload_dir.exists():
         return []
     return [f.name for f in upload_dir.iterdir() if f.is_file() and not f.name.startswith(".")]
@@ -25,8 +36,69 @@ class ChatService:
         self.supervisor = SupervisorService()
         self.greeting_service = GreetingService()
         self.rag_service = RagService()
+        self.session_service = SessionService()
 
         logger.info("Chat service initialized.")
+
+    def _log_if_session(
+        self,
+        session_id: Optional[str],
+        client_ip: Optional[str],
+        question: str,
+        result: dict,
+        route: str,
+    ) -> dict:
+        if session_id:
+            svc = getattr(self, "session_service", None) or SessionService()
+            svc.log_query(
+                session_id=session_id,
+                ip_address=client_ip or "unknown",
+                question=question,
+                answer=result.get("answer"),
+                sources=result.get("sources"),
+                route=route,
+            )
+        return result
+
+    def _call_check_relevance(self, question: str, document_id: str | None, top_k: int, session_id: str | None):
+        if session_id is not None:
+            return self.rag_service._check_relevance(
+                question=question,
+                document_id=document_id,
+                top_k=top_k,
+                session_id=session_id,
+            )
+        return self.rag_service._check_relevance(
+            question=question,
+            document_id=document_id,
+            top_k=top_k,
+        )
+
+    def _call_rag_ask(
+        self,
+        question: str,
+        document_id: str | None,
+        top_k: int,
+        history: list[dict] | None,
+        retrieval_mode: str,
+        session_id: str | None,
+    ):
+        if session_id is not None:
+            return self.rag_service.ask(
+                question=question,
+                document_id=document_id,
+                top_k=top_k,
+                history=history,
+                mode=retrieval_mode,
+                session_id=session_id,
+            )
+        return self.rag_service.ask(
+            question=question,
+            document_id=document_id,
+            top_k=top_k,
+            history=history,
+            mode=retrieval_mode,
+        )
 
     def chat(
         self,
@@ -35,24 +107,34 @@ class ChatService:
         top_k: int = 5,
         history: list[dict] | None = None,
         retrieval_mode: str = "hybrid",
+        session_id: str | None = None,
+        client_ip: str | None = None,
     ):
         try:
-            # 1. Zero-API conversational interceptor:
-            # Intercepts generic small-talk, status checks, bot identity, and capability
-            # questions in-memory in < 0.5ms with ZERO external API calls or credit cost.
+            # 1. Zero-API conversational interceptor
             intent_match = match_conversational_intent(question)
             if intent_match:
                 logger.info(
                     f"Zero-API intent matched ({intent_match['id']}) in <0.5ms. "
                     f"Returning local response with 0 external API calls."
                 )
-                return {
-                    "answer": intent_match["response"],
-                    "sources": [],
-                }
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    {
+                        "answer": intent_match["response"],
+                        "sources": [],
+                    },
+                    route="zero_api",
+                )
 
             decision = self.supervisor.route(question)
-            active_docs = get_active_documents()
+            active_docs = (
+                get_active_documents(session_id=session_id)
+                if session_id is not None
+                else get_active_documents()
+            )
             has_documents = bool(active_docs)
 
             logger.info(
@@ -61,82 +143,119 @@ class ChatService:
             )
 
             if decision.route == "greeting":
-                return self.greeting_service.reply(question)
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    self.greeting_service.reply(question),
+                    route="greeting",
+                )
 
             if decision.route == "guardrail":
-                return {
-                    "answer": (
-                        "I can't help with that request. "
-                        "I can help with questions related "
-                        "to the provided documents."
-                    ),
-                    "sources": [],
-                }
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    {
+                        "answer": (
+                            "I can't help with that request. "
+                            "I can help with questions related "
+                            "to the provided documents."
+                        ),
+                        "sources": [],
+                    },
+                    route="guardrail",
+                )
 
-            # If NO documents are currently uploaded in the knowledge base:
+            # If NO documents are currently uploaded in this session's knowledge base:
             if not has_documents:
                 is_eng, disc, _ = is_engineering_query(question)
                 if is_eng:
                     logger.info(f"No documents uploaded. Handling engineering query ({disc}) via fallback.")
-                    return self.rag_service.answer_engineering_fallback(question, discipline=disc)
+                    return self._log_if_session(
+                        session_id,
+                        client_ip,
+                        question,
+                        self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                        route="engineering_fallback",
+                    )
 
                 logger.info("No documents uploaded and non-engineering query. Rejecting out-of-domain request with 0 sources.")
-                return {
-                    "answer": (
-                        "⚠️ **No Documents Uploaded:** The knowledge base is currently empty. "
-                        "Please upload a document to analyze its content, or ask an engineering, IT, or candidate-evaluation question."
-                    ),
-                    "sources": [],
-                    "out_of_context": True,
-                }
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    {
+                        "answer": (
+                            "⚠️ **No Documents Uploaded:** The knowledge base is currently empty. "
+                            "Please upload a document to analyze its content, or ask an engineering, IT, or candidate-evaluation question."
+                        ),
+                        "sources": [],
+                        "out_of_context": True,
+                    },
+                    route="no_documents",
+                )
 
             if decision.route == "out_of_scope":
-                # Safety check: if vectorstore actually contains matching content from active docs, answer it!
-                is_relevant, top_score, _ = self.rag_service._check_relevance(
+                is_relevant, top_score, _ = self._call_check_relevance(
                     question=question,
                     document_id=document_id,
                     top_k=top_k,
+                    session_id=session_id,
                 )
                 if is_relevant:
                     logger.info(
                         f"Overriding out_of_scope route to RAG (found relevant content, score={top_score:.4f})"
                     )
-                    result = self.rag_service.ask(
+                    result = self._call_rag_ask(
                         question=question,
                         document_id=document_id,
                         top_k=top_k,
                         history=history,
-                        mode=retrieval_mode,
+                        retrieval_mode=retrieval_mode,
+                        session_id=session_id,
                     )
-                    # Sanitize sources: only allow active documents
                     if result.get("sources"):
                         result["sources"] = [
                             s for s in result["sources"]
                             if Path(str(s.get("source") or "")).name in active_docs
                         ]
-                    return result
+                    return self._log_if_session(session_id, client_ip, question, result, route="rag")
 
                 is_eng, disc, _ = is_engineering_query(question)
                 if is_eng:
                     logger.info(f"Out-of-scope query recognized as engineering ({disc}). Using engineering fallback.")
-                    return self.rag_service.answer_engineering_fallback(question, discipline=disc)
+                    return self._log_if_session(
+                        session_id,
+                        client_ip,
+                        question,
+                        self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                        route="engineering_fallback",
+                    )
 
-                return {
-                    "answer": (
-                        "⚠️ **Out-of-Domain Request:** The RAG system is not authorized to answer "
-                        "questions unrelated to your uploaded documents or technical engineering domains. "
-                        "Please upload a document to analyze or ask an engineering, IT, or candidate-evaluation question."
-                    ),
-                    "sources": [],
-                }
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    {
+                        "answer": (
+                            "⚠️ **Out-of-Domain Request:** The RAG system is not authorized to answer "
+                            "questions unrelated to your uploaded documents or technical engineering domains. "
+                            "Please upload a document to analyze or ask an engineering, IT, or candidate-evaluation question."
+                        ),
+                        "sources": [],
+                    },
+                    route="out_of_scope",
+                )
 
             if decision.route == "rag":
-                result = self.rag_service.ask(
+                result = self._call_rag_ask(
                     question=question,
                     document_id=document_id,
                     top_k=top_k,
                     history=history,
-                    mode=retrieval_mode,
+                    retrieval_mode=retrieval_mode,
+                    session_id=session_id,
                 )
 
                 if result.get("out_of_context"):
@@ -145,20 +264,31 @@ class ChatService:
                         logger.info(
                             f"Out-of-context RAG query recognized as engineering ({disc}). Using engineering fallback."
                         )
-                        return self.rag_service.answer_engineering_fallback(question, discipline=disc)
+                        return self._log_if_session(
+                            session_id,
+                            client_ip,
+                            question,
+                            self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                            route="engineering_fallback",
+                        )
 
                     doc_names = f" (`{', '.join(active_docs)}`)" if active_docs else ""
-                    return {
-                        "answer": (
-                            "⚠️ **Out-of-Domain Request:** The RAG system is not authorized to answer "
-                            "questions unrelated to your uploaded documents or technical engineering domains. "
-                            f"The query was not found in your uploaded document(s){doc_names}. "
-                            "Please ask a question related to your uploaded documents, or ask an engineering, IT, or candidate-evaluation question."
-                        ),
-                        "sources": [],
-                    }
+                    return self._log_if_session(
+                        session_id,
+                        client_ip,
+                        question,
+                        {
+                            "answer": (
+                                "⚠️ **Out-of-Domain Request:** The RAG system is not authorized to answer "
+                                "questions unrelated to your uploaded documents or technical engineering domains. "
+                                f"The query was not found in your uploaded document(s){doc_names}. "
+                                "Please ask a question related to your uploaded documents, or ask an engineering, IT, or candidate-evaluation question."
+                            ),
+                            "sources": [],
+                        },
+                        route="out_of_context",
+                    )
 
-                # If LLM fell back to context-miss phrase, verify if question is engineering or out-of-domain
                 answer_lower = (result.get("answer", "") or "").lower()
                 not_found_triggers = [
                     "couldn't find",
@@ -180,33 +310,50 @@ class ChatService:
                         logger.info(
                             f"LLM indicated context-miss for engineering query ({disc}). Using engineering fallback."
                         )
-                        return self.rag_service.answer_engineering_fallback(question, discipline=disc)
+                        return self._log_if_session(
+                            session_id,
+                            client_ip,
+                            question,
+                            self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                            route="engineering_fallback",
+                        )
                     else:
                         logger.info("LLM indicated context-miss for non-engineering query. Returning out-of-domain message without sources.")
-                        return {
-                            "answer": (
-                                "⚠️ **Out-of-Domain Request:** The RAG system is not authorized to answer "
-                                "questions unrelated to your uploaded documents or technical engineering domains. "
-                                "Please ask a question related to your uploaded documents, or ask an engineering question."
-                            ),
-                            "sources": [],
-                        }
+                        return self._log_if_session(
+                            session_id,
+                            client_ip,
+                            question,
+                            {
+                                "answer": (
+                                    "⚠️ **Out-of-Domain Request:** The RAG system is not authorized to answer "
+                                    "questions unrelated to your uploaded documents or technical engineering domains. "
+                                    "Please ask a question related to your uploaded documents, or ask an engineering question."
+                                ),
+                                "sources": [],
+                            },
+                            route="out_of_context",
+                        )
 
-                # Ensure only currently active documents are in sources
                 if result.get("sources"):
                     result["sources"] = [
                         s for s in result["sources"]
                         if Path(str(s.get("source") or "")).name in active_docs
                     ]
 
-                return result
+                return self._log_if_session(session_id, client_ip, question, result, route="rag")
 
             logger.error(f"Unexpected route: {decision.route}")
 
-            return {
-                "answer": "Unable to process the request.",
-                "sources": [],
-            }
+            return self._log_if_session(
+                session_id,
+                client_ip,
+                question,
+                {
+                    "answer": "Unable to process the request.",
+                    "sources": [],
+                },
+                route="unexpected",
+            )
         except Exception as e:
             err_str = str(e)
             if "402" in err_str or "credits" in err_str.lower() or "payment" in err_str.lower():

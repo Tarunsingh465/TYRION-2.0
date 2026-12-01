@@ -52,6 +52,11 @@ requests
 # Resilience
 tenacity
 
+# Database & Session Persistence (Supabase PostgreSQL / Local MySQL)
+sqlalchemy
+psycopg[binary]
+pymysql
+cryptography
 
 # Frontend
 streamlit

@@ -8,7 +8,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.30%2B-FF4B4B.svg)](https://streamlit.io/)
 [![Pinecone](https://img.shields.io/badge/Pinecone-Serverless%20Vector%20DB-green.svg)](https://www.pinecone.io/)
-[![Tests](https://img.shields.io/badge/Tests-124%20Passed%20(100%25)-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-136%20Passed%20(100%25)-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -23,7 +23,7 @@
 > All cloud AI services powering the live deployment (**Google Gemini Embeddings & Vision**, **NVIDIA NIM LLM**, and **Pinecone Serverless**) run on **free-tier API keys with strict rate and quota limits**.
 > - **Please do not excessively use the live app** (avoid automated testing, repeated heavy document/image uploads, or spamming chat prompts), otherwise the free-tier API quota may run out and temporarily interrupt responses for everyone.
 > - **Cold-Start Wakeup:** The backend runs on Render's free plan and sleeps after 15 minutes of inactivity. If the top-right indicator shows **`OFFLINE`**, click **🔄 Wake / Retry Backend** in the left sidebar and wait **30–60 seconds**.
-> - **Shared Demo Space:** Please avoid uploading private or confidential files to the public demo.
+> - **Private Per-Session Workspaces:** Each browser session is automatically isolated (`session_id` + secret token) so visitors cannot see, query, or delete another user's uploaded files, and uploaded documents auto-expire after **2 hours** of inactivity. Still, please avoid uploading sensitive or confidential files to the public demo.
 
 ---
 
@@ -60,7 +60,8 @@ TYRION-2.0 serves as a local decision-support and knowledge-retrieval assistant 
 - **Reciprocal Rank Fusion (RRF):** Merges dense semantic candidates and BM25 lexical candidates using rank-reciprocal scoring ($k=60$) to balance concept understanding with exact keyword matches.
 - **Similarity-Gated Abstention:** Evaluates candidate similarity against calibrated thresholds ($\tau_{\text{dense}} = 0.65$, $\tau_{\text{bm25}} = 5.0$). Out-of-scope or irrelevant queries are rejected immediately with zero sources.
 - **Grounded LLM Generation:** Connects to cloud LLMs (NVIDIA NIM / OpenRouter) with strict system prompting enforcing evidence-grounded answers and explicit source citations.
-- **Document Management:** Full lifecycle API supporting multi-file upload, document listing, individual document deletion (synchronously clearing disk, Pinecone vectors, and BM25 index), and complete index wipe.
+- **Document Management:** Full lifecycle API supporting multi-file upload, document listing, individual document deletion (synchronously clearing disk, Pinecone vectors, and BM25 index), and session workspace reset/wipe.
+- **Per-Session Isolation, Audit Telemetry & Security Hardening:** Automatically isolates every visitor's uploads, BM25 index, and Pinecone vectors by cryptographic `session_id` + SHA-256-hashed `session_token` with automatic TTL expiration (`SESSION_TTL_MINUTES`), records visitor IP/device timestamps, uploaded filenames/metadata, and queries in **Supabase PostgreSQL** (cloud) or **MySQL 8.0** (local PC), and hardens endpoints with optional `BACKEND_API_KEY` verification, sliding-window rate limiting, path-traversal/upload-size checks, XSS-escaped source cards, and security HTTP headers.
 - **Live Evaluation Dashboard:** Interactive Streamlit dashboard visualizing empirical benchmark metrics, threshold calibration curves, chunk size sensitivity, latency breakdowns, and qualitative answer reviews.
 
 ---
@@ -149,7 +150,8 @@ flowchart TD
 | **Vision & OCR** | **Google Gemini Vision** / **Tesseract** | `gemini-3.5-flash-lite` (free tier) structured schema extraction with local fallback via `pytesseract`, Pillow preprocessing, and centralized quota management. |
 | **Document Parsers** | `pypdf`, `python-docx`, `python-pptx`, `pandas`, `openpyxl`, `tabulate`, `Pillow`, `pytesseract` | Format-specific local extraction and Google Gemini Multimodal Vision for scanned documents, technical images, and embedded diagrams. |
 | **Quota & Cache Engine** | Two-Tier Persistent Disk & Memory Cache | SHA-256 byte caching for vision findings & text embeddings; daily call ceilings, per-upload limits, and exponential jitter backoff on 429 errors. |
-| **Test Suite** | Python **`unittest`** | 124 unit, integration, multimodal vision, quota protection, and frontend tests achieving 100% pass rate. |
+| **Session Isolation & Audit DB** | **SQLAlchemy** (**Supabase Postgres** / **MySQL 8.0** / SQLite) | Isolates per-browser storage/BM25/Pinecone via `session_id` + `session_token` with TTL auto-cleanup while logging session IP/visit times, document metadata, and query audit trails. |
+| **Test Suite** | Python **`unittest`** | 136 unit, integration, multimodal vision, quota protection, security/isolation, and frontend tests achieving 100% pass rate. |
 
 ---
 
@@ -289,6 +291,21 @@ RAG_SIMILARITY_THRESHOLD=0.65
 BM25_SIMILARITY_THRESHOLD=5.0
 CHUNK_SIZE=1000
 CHUNK_OVERLAP=200
+
+# Session Isolation, Database & Security Hardening:
+# Cloud (Supabase Session Pooler - IPv4 compatible for Render):
+# DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require
+# Local PC (MySQL): mysql+pymysql://root:<password>@localhost:3306/tyrion_db
+# Leave blank for automatic local SQLite fallback (data/tyrion_local.db)
+DATABASE_URL=
+SESSION_TTL_MINUTES=120
+BACKEND_API_KEY=
+ADMIN_API_KEY=
+ALLOWED_ORIGINS=*
+RATE_LIMIT_REQUESTS_PER_MINUTE=60
+MAX_FILES_PER_UPLOAD=10
+MAX_ACTIVE_DOCS_PER_SESSION=25
+HIDE_API_DOCS=false
 ```
 
 ### Step 5: Start the FastAPI Backend
@@ -307,16 +324,53 @@ In a separate terminal window:
 - Web UI will launch at: `http://localhost:8501`
 
 ### Step 7: Run the Automated Test Suite
-Execute all 124 tests to verify full pipeline integrity:
+Execute all 136 tests to verify full pipeline, isolation, and security integrity:
 ```powershell
 python -m unittest discover tests
 ```
 
 ### Cloud Deployment (Free Tier)
 This repository is pre-configured for zero-cost cloud hosting via:
-- **Backend API on Render** using [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml) (FastAPI + Uvicorn + Linux `tesseract-ocr`).
-- **Frontend UI on Streamlit Community Cloud** running `frontend/app.py` (Python `3.11`) with `BACKEND_URL` configured in Streamlit Secrets.
+- **Backend API on Render** using [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml) (FastAPI + Uvicorn + Linux `tesseract-ocr`). Set `DATABASE_URL` (Supabase Postgres), `BACKEND_API_KEY`, and your AI API keys in Render Environment Variables (`HIDE_API_DOCS=true` and `ALLOWED_ORIGINS=https://tyrion-ai.streamlit.app` are pre-configured).
+- **Frontend UI on Streamlit Community Cloud** running `frontend/app.py` (Python `3.11`) with `BACKEND_URL` and matching `BACKEND_API_KEY` configured in Streamlit Secrets.
 See [`DOCUMENTATION.md`](DOCUMENTATION.md) for detailed deployment instructions.
+
+---
+
+## 🔒 Security, Multi-Tenant Session Isolation & Audit Logging
+
+To prevent cross-user data leakage on shared deployments while remaining zero-friction for visitors:
+
+### 1. Strict Per-Session Workspace Isolation
+- When a visitor opens the app, the frontend silently creates an isolated session via `POST /api/v1/session/start`, receiving a random `session_id` and high-entropy `session_token` (stored in the database only as a **SHA-256 hash** and verified via `hmac.compare_digest`).
+- All document endpoints (`/upload`, `/documents`, `/documents/{name}`, `/chat`) require `X-Session-ID` and `X-Session-Token` headers.
+- **Disk:** Files are saved exclusively inside `data/uploads/{session_id}/` with path-traversal protection.
+- **BM25:** Each session uses its own sparse index (`data/bm25/{session_id}.json`) via `BM25Manager`.
+- **Pinecone:** Chunks use session-prefixed IDs (`{session_id}_{file_name}_{strategy}_{index}`) and attach `session_id` + `expires_at` metadata. Every query and delete enforces `{"session_id": {"$eq": session_id}}`, avoiding Pinecone Starter's 100-namespace limit while preventing filename collisions across visitors.
+- **Automatic TTL Expiration:** Idle sessions expire after `SESSION_TTL_MINUTES` (default `120` minutes). A background/lazy sweep automatically deletes expired upload folders, BM25 indexes, and Pinecone vectors.
+
+### 2. Extra Security Hardening
+- **Backend Gateway Key (`BACKEND_API_KEY`):** Optional shared `X-Backend-Key` header between Streamlit Cloud Secrets and Render blocks unauthorized direct API calls to your backend.
+- **Rate Limiting:** Thread-safe sliding-window per-IP rate limiting (`RATE_LIMIT_REQUESTS_PER_MINUTE`) returns HTTP `429` on bursts.
+- **Upload Guardrails:** Enforces `MAX_FILE_SIZE_MB` (20 MB, HTTP `413`), non-empty checks, `MAX_FILES_PER_UPLOAD`, and `MAX_ACTIVE_DOCS_PER_SESSION`.
+- **XSS & HTTP Header Hardening:** Escapes rendered filenames and citation metadata in the Streamlit UI (`html.escape`) and attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on API responses.
+- **Production API Docs Lock:** Set `HIDE_API_DOCS=true` (enabled in [`render.yaml`](render.yaml)) to disable `/docs`, `/redoc`, and `/openapi.json` in production.
+
+### 3. Audit Database & Owner CLI (`app/db/manage_sessions.py`)
+Session activity is persisted in 3 lightweight SQLAlchemy tables (`rag_sessions`, `document_logs`, `query_logs` — storing visitor IP, `User-Agent`, timezone, timestamps, uploaded **filenames/metadata only**, and questions asked):
+- **Production:** Connect **Supabase PostgreSQL** via `DATABASE_URL` in Render.
+- **Local PC:** Connect **MySQL 8.0** via `DATABASE_URL=mysql+pymysql://...` in `.env` (falls back to `data/tyrion_local.db` SQLite if unset).
+
+Inspect, delete, or wipe Pinecone vectors directly from your codebase:
+```powershell
+python -m app.db.manage_sessions list                 # List sessions, IPs, visit times & counts
+python -m app.db.manage_sessions inspect <session_id> # View uploaded document names & questions asked
+python -m app.db.manage_sessions delete <session_id>  # Wipe DB logs, local files, BM25 & Pinecone vectors
+python -m app.db.manage_sessions cleanup              # Immediately purge expired sessions' storage
+python -m app.db.manage_sessions pinecone-stats       # Show total indexed vectors & namespaces in Pinecone
+python -m app.db.manage_sessions wipe-pinecone        # Admin: wipe ALL indexed vectors from Pinecone (syncs local storage)
+```
+*(Optional remote wipe API: if `ADMIN_API_KEY` is configured in Render, `GET /api/v1/admin/pinecone/stats` and `DELETE /api/v1/admin/pinecone` with header `X-Admin-Key` allow triggering a full Pinecone wipe remotely; when `ADMIN_API_KEY` is blank, both endpoints stay disabled with HTTP `403`.)*
 
 ---
 
