@@ -3,12 +3,27 @@
 > **A Practical Retrieval-Augmented Generation (RAG) System Engineered for Technical & Engineering Documentation**  
 > **Author:** Tarun Singh — B.Tech Computer Science (Data Science & AI)  
 
+[![Live App](https://img.shields.io/badge/Live%20Demo-tyrion--ai.streamlit.app-FF4B4B?logo=streamlit&logoColor=white)](https://tyrion-ai.streamlit.app/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.30%2B-FF4B4B.svg)](https://streamlit.io/)
 [![Pinecone](https://img.shields.io/badge/Pinecone-Serverless%20Vector%20DB-green.svg)](https://www.pinecone.io/)
-[![Tests](https://img.shields.io/badge/Tests-60%20Passed%20(100%25)-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-124%20Passed%20(100%25)-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+---
+
+## 🌐 Live Deployment & Usage Notice
+
+> **🚀 This project is LIVE and publicly accessible!**
+> - **Live Web App (Frontend UI):** 👉 **[https://tyrion-ai.streamlit.app/](https://tyrion-ai.streamlit.app/)**
+> - **Backend API (FastAPI on Render):** `https://tyrion-2-0.onrender.com` (`/health` endpoint)
+>
+> ### ⚠️ Fair-Use Warning — Free-Tier API Quotas
+> All cloud AI services powering the live deployment (**Google Gemini Embeddings & Vision**, **NVIDIA NIM LLM**, and **Pinecone Serverless**) run on **free-tier API keys with strict rate and quota limits**.
+> - **Please do not excessively use the live app** (avoid automated testing, repeated heavy document/image uploads, or spamming chat prompts), otherwise the free-tier API quota may run out and temporarily interrupt responses for everyone.
+> - **Cold-Start Wakeup:** The backend runs on Render's free plan and sleeps after 15 minutes of inactivity. If the top-right indicator shows **`OFFLINE`**, click **🔄 Wake / Retry Backend** in the left sidebar and wait **30–60 seconds**.
+> - **Shared Demo Space:** Please avoid uploading private or confidential files to the public demo.
 
 ---
 
@@ -134,7 +149,7 @@ flowchart TD
 | **Vision & OCR** | **Google Gemini Vision** / **Tesseract** | `gemini-3.5-flash-lite` (free tier) structured schema extraction with local fallback via `pytesseract`, Pillow preprocessing, and centralized quota management. |
 | **Document Parsers** | `pypdf`, `python-docx`, `python-pptx`, `pandas`, `openpyxl`, `tabulate`, `Pillow`, `pytesseract` | Format-specific local extraction and Google Gemini Multimodal Vision for scanned documents, technical images, and embedded diagrams. |
 | **Quota & Cache Engine** | Two-Tier Persistent Disk & Memory Cache | SHA-256 byte caching for vision findings & text embeddings; daily call ceilings, per-upload limits, and exponential jitter backoff on 429 errors. |
-| **Test Suite** | Python **`unittest`** | 122 unit, integration, multimodal vision, quota protection, and functional validation tests achieving 100% pass rate. |
+| **Test Suite** | Python **`unittest`** | 124 unit, integration, multimodal vision, quota protection, and frontend tests achieving 100% pass rate. |
 
 ---
 
@@ -292,10 +307,16 @@ In a separate terminal window:
 - Web UI will launch at: `http://localhost:8501`
 
 ### Step 7: Run the Automated Test Suite
-Execute all 60 tests to verify full pipeline integrity:
+Execute all 124 tests to verify full pipeline integrity:
 ```powershell
 python -m unittest discover tests
 ```
+
+### Cloud Deployment (Free Tier)
+This repository is pre-configured for zero-cost cloud hosting via:
+- **Backend API on Render** using [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml) (FastAPI + Uvicorn + Linux `tesseract-ocr`).
+- **Frontend UI on Streamlit Community Cloud** running `frontend/app.py` (Python `3.11`) with `BACKEND_URL` configured in Streamlit Secrets.
+See [`DOCUMENTATION.md`](DOCUMENTATION.md) for detailed deployment instructions.
 
 ---
 
