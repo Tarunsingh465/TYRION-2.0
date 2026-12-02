@@ -175,14 +175,41 @@ INTENT_PATTERNS = [
             "How can I help you analyze your documents or solve a technical problem today?"
         ),
     },
+
+    # 11. Explicit TYRION-2.0 Architecture & RAG Project Questions
+    {
+        "id": "tyrion_architecture_and_usage",
+        "patterns": [
+            r"\b(?:how\s+does|explain|describe|tell\s+me\s+about)\s+(?:tyrion|this\s+(?:rag|app|chatbot|assistant|system|ai))\b",
+            r"\b(?:what\s+(?:tech\s*stack|architecture|models?|database|retriever|embeddings?)\s+does\s+(?:tyrion|this\s+(?:rag|app|project|system))\s+use)\b",
+            r"\b(?:how\s+(?:do\s+i|can\s+i)\s+(?:upload|paste|drag|use|delete)\s+(?:files?|documents?|images?|screenshots?))\b",
+        ],
+        "response": (
+            "### ⚙️ How **TYRION-2.0** Works\n\n"
+            "TYRION-2.0 is a hybrid Retrieval-Augmented Generation (RAG) system built by **Tarun**:\n"
+            "- **Ingestion & Vision:** Extracts structured text and tables from PDFs, DOCX, PPTX, XLSX, CSV, TXT, MD, and images (PNG, JPG, WEBP, TIFF, BMP) via Gemini Vision & local OCR.\n"
+            "- **Hybrid Retrieval:** Combines **Pinecone Serverless** dense vector search (`models/gemini-embedding-001`, 3072d) with local **Okapi BM25** keyword search merged using **Reciprocal Rank Fusion (RRF)**.\n"
+            "- **Upload Shortcuts:** Click **`+`**, drag & drop any file, or paste screenshots directly with **`Ctrl+V`** inside the chat box (or use the left sidebar uploader).\n"
+            "- **Private Sessions:** Every browser tab runs in an isolated session (`session_id` + token) so your files stay private and auto-expire after 2 hours of inactivity."
+        ),
+    },
+]
+
+# Matched ONLY when no user documents are uploaded (avoids hijacking questions about an uploaded project report)
+_NO_DOCS_PROJECT_PATTERNS = [
+    re.compile(
+        r"\b(?:tell\s+me\s+about|explain|describe|how\s+does|what\s+is)\s+(?:this|the|your)\s+project\b",
+        re.IGNORECASE,
+    ),
 ]
 
 
-def match_conversational_intent(query: str) -> Optional[dict]:
+def match_conversational_intent(query: str, has_documents: bool = False) -> Optional[dict]:
     """
     Check if a query matches any zero-API conversational intent.
+    When documents are uploaded, generic "this project" queries route to RAG so they
+    can inspect the uploaded report instead of answering about TYRION itself.
     Returns dict with 'id' and 'response' if matched, or None.
-    Execution time: < 0.0005 seconds (0.5 ms).
     """
     clean = normalize_query(query)
 
@@ -198,6 +225,15 @@ def match_conversational_intent(query: str) -> Optional[dict]:
                 return {
                     "id": entry["id"],
                     "response": entry["response"],
+                }
+
+    if not has_documents:
+        for pat in _NO_DOCS_PROJECT_PATTERNS:
+            if pat.search(clean):
+                arch = next(e for e in INTENT_PATTERNS if e["id"] == "tyrion_architecture_and_usage")
+                return {
+                    "id": "tyrion_project_overview",
+                    "response": arch["response"],
                 }
 
     return None

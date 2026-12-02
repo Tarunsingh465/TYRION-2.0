@@ -1,9 +1,8 @@
 from app.core.engineering import is_engineering_query
 from app.core.logger import get_logger
-from app.core.prompts import SUPERVISOR_PROMPT
-from app.llm.client import LLMClient
 from app.schemas.routing import RouteDecision
 from app.services.conversational_engine import match_conversational_intent
+from app.services.query_understanding import detect_prompt_injection
 
 logger = get_logger()
 
@@ -24,12 +23,21 @@ class SupervisorService:
     def __init__(self):
         logger.info("Supervisor service initialized with ultra-fast deterministic routing.")
 
-    def route(self, query: str) -> RouteDecision:
+    def route(self, query: str, has_documents: bool = False) -> RouteDecision:
 
         logger.debug("Routing user query.")
 
+        # 0. Security guardrail for prompt injection / jailbreak / secret exfiltration attempts
+        if detect_prompt_injection(query):
+            logger.warning("Supervisor blocked potential prompt injection / jailbreak -> 'guardrail'.")
+            return RouteDecision(
+                route="guardrail",
+                confidence=1.0,
+                reason="Prompt injection or secret extraction safeguard triggered",
+            )
+
         # 1. Fast rule-based routing for conversational patterns via zero-API engine (< 0.5ms)
-        intent_match = match_conversational_intent(query)
+        intent_match = match_conversational_intent(query, has_documents=has_documents)
         if intent_match:
             logger.info(f"Supervisor routed to greeting via zero-API intent: {intent_match['id']}.")
             return RouteDecision(

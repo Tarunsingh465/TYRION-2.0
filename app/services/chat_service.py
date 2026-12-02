@@ -7,6 +7,7 @@ from app.core.logger import get_logger
 from app.core.security import safe_session_dir
 from app.services.conversational_engine import match_conversational_intent
 from app.services.greeting_service import GreetingService
+from app.services.query_understanding import detect_prompt_injection
 from app.services.rag_service import RagService
 from app.services.session_service import SessionService
 from app.services.supervisor_service import SupervisorService
@@ -28,6 +29,52 @@ def get_active_documents(session_id: Optional[str] = None) -> list[str]:
     if not upload_dir.exists():
         return []
     return [f.name for f in upload_dir.iterdir() if f.is_file() and not f.name.startswith(".")]
+
+
+def _is_full_abstention_response(answer: str) -> bool:
+    """
+    Return True only when the LLM genuinely abstained from answering.
+    Preserves rich multi-point or cited answers that merely mention a missing sub-detail
+    (e.g., "The report covers X and Y, though pricing is not mentioned in the document.").
+    """
+    text = (answer or "").strip()
+    if not text:
+        return True
+    low = text.lower()
+    if low.startswith((
+        "i couldn't find information about that",
+        "i could not find information about that",
+        "the provided documents do not contain information",
+        "i cannot find information about that",
+        "i can't find information about that",
+    )):
+        return True
+
+    # If the answer already contains markdown headings or bullet lists, treat missing-fact clauses as partial caveats.
+    if "###" in text or "\n- " in text or "\n* " in text:
+        return False
+
+    not_found_triggers = [
+        "couldn't find",
+        "could not find",
+        "cannot be found",
+        "can't be found",
+        "not found in",
+        "not mentioned in",
+        "no mention of",
+        "no information about",
+        "not contained in",
+        "does not contain information",
+        "doesn't contain information",
+        "not found in the provided document",
+    ]
+    for trigger in not_found_triggers:
+        idx = low.find(trigger)
+        if idx != -1 and idx < 80:
+            prefix = low[:idx]
+            if not any(caveat in prefix for caveat in ("note:", "however", "while ", "although ", "though ")):
+                return True
+    return False
 
 
 class ChatService:
@@ -111,8 +158,32 @@ class ChatService:
         client_ip: str | None = None,
     ):
         try:
+            active_docs = (
+                get_active_documents(session_id=session_id)
+                if session_id is not None
+                else get_active_documents()
+            )
+            has_documents = bool(active_docs)
+
+            # 0. Guardrail check precedes conversational shortcuts so injections never pass
+            if detect_prompt_injection(question):
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    {
+                        "answer": (
+                            "I can't help with that request. "
+                            "I can help with questions related "
+                            "to the provided documents."
+                        ),
+                        "sources": [],
+                    },
+                    route="guardrail",
+                )
+
             # 1. Zero-API conversational interceptor
-            intent_match = match_conversational_intent(question)
+            intent_match = match_conversational_intent(question, has_documents=has_documents)
             if intent_match:
                 logger.info(
                     f"Zero-API intent matched ({intent_match['id']}) in <0.5ms. "
@@ -129,13 +200,7 @@ class ChatService:
                     route="zero_api",
                 )
 
-            decision = self.supervisor.route(question)
-            active_docs = (
-                get_active_documents(session_id=session_id)
-                if session_id is not None
-                else get_active_documents()
-            )
-            has_documents = bool(active_docs)
+            decision = self.supervisor.route(question, has_documents=has_documents)
 
             logger.info(
                 f"Processing route: {decision.route} for query: {question!r} "
@@ -289,22 +354,7 @@ class ChatService:
                         route="out_of_context",
                     )
 
-                answer_lower = (result.get("answer", "") or "").lower()
-                not_found_triggers = [
-                    "couldn't find",
-                    "could not find",
-                    "cannot be found",
-                    "can't be found",
-                    "not found in",
-                    "not mentioned in",
-                    "no mention of",
-                    "no information about",
-                    "not contained in",
-                    "does not contain information",
-                    "doesn't contain information",
-                    "not found in the provided document",
-                ]
-                if any(trigger in answer_lower for trigger in not_found_triggers):
+                if _is_full_abstention_response(result.get("answer", "")):
                     is_eng, disc, _ = is_engineering_query(question)
                     if is_eng:
                         logger.info(

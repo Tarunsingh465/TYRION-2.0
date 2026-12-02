@@ -194,6 +194,127 @@ class Retriever:
 
         return fused_docs, diagnostics
 
+    def get_corpus_overview_chunks(
+        self,
+        active_docs: Optional[List[str]] = None,
+        document_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        max_chunks: int = 20,
+    ) -> List[Document]:
+        """
+        Collect representative (or complete, when <= max_chunks) chunks in reading order
+        from the session BM25 corpus so document-overview and relationship queries see
+        full document structure across pages rather than narrow similarity slices.
+        """
+        active = active_docs if active_docs is not None else self._get_active_documents(session_id=session_id)
+        if not active:
+            return []
+
+        active_set = set(active)
+        bm25_idx = self.bm25_manager.get_index(session_id) if session_id else self.bm25
+        if not bm25_idx.corpus:
+            return []
+
+        per_doc: dict[str, list[tuple[int, int, str, Document]]] = {}
+        for cid, item in bm25_idx.corpus.items():
+            meta = dict(item.get("metadata") or {})
+            if session_id and meta.get("session_id") != session_id:
+                continue
+            if document_id and meta.get("document_id") != document_id:
+                continue
+            doc_name = str(meta.get("file_name") or meta.get("source") or "")
+            if doc_name not in active_set:
+                continue
+
+            page_val = meta.get("page") or meta.get("slide_number") or 1
+            try:
+                page_num = int(page_val)
+            except (TypeError, ValueError):
+                page_num = 1
+            idx_val = meta.get("chunk_index", 0)
+            try:
+                chunk_idx = int(idx_val)
+            except (TypeError, ValueError):
+                chunk_idx = 0
+
+            doc_obj = Document(page_content=item["page_content"], metadata=meta)
+            per_doc.setdefault(doc_name, []).append((page_num, chunk_idx, cid, doc_obj))
+
+        if not per_doc:
+            return []
+
+        total_available = sum(len(v) for v in per_doc.values())
+        selected: List[Document] = []
+
+        # Allocate evenly across each active document
+        doc_names = sorted(per_doc.keys())
+        per_doc_budget = max(2, max_chunks // len(doc_names))
+
+        for name in doc_names:
+            entries = sorted(per_doc[name], key=lambda x: (x[0], x[1], x[2]))
+            if total_available <= max_chunks or len(entries) <= per_doc_budget:
+                chosen = entries
+            else:
+                # Evenly sample start -> middle -> end indices preserving reading order
+                indices: list[int] = []
+                step = (len(entries) - 1) / float(per_doc_budget - 1)
+                for i in range(per_doc_budget):
+                    pos = round(i * step)
+                    if not indices or pos != indices[-1]:
+                        indices.append(pos)
+                chosen = [entries[pos] for pos in indices]
+
+            for _, _, _, doc_obj in chosen:
+                selected.append(doc_obj)
+
+        return selected[:max_chunks]
+
+    def retrieve_overview(
+        self,
+        query: str,
+        k: Optional[int] = None,
+        document_id: Optional[str] = None,
+        mode: RetrievalMode = "hybrid",
+        session_id: Optional[str] = None,
+        max_chunks: int = 20,
+    ) -> List[Document]:
+        """
+        Retrieve comprehensive reading-order document coverage merged with top semantic/BM25 hits
+        for document-wide, whole-detail, topic-listing, and cross-section relation queries.
+        """
+        active_docs = self._get_active_documents(session_id=session_id)
+        if not active_docs:
+            return []
+
+        overview_docs = self.get_corpus_overview_chunks(
+            active_docs=active_docs,
+            document_id=document_id,
+            session_id=session_id,
+            max_chunks=max_chunks,
+        )
+        semantic_docs = self.retrieve(
+            query=query,
+            k=k or max(settings.TOP_K, 8),
+            document_id=document_id,
+            mode=mode,
+            session_id=session_id,
+        )
+
+        if not overview_docs:
+            return semantic_docs
+
+        merged: List[Document] = []
+        seen_keys: set[str] = set()
+        for doc in [*overview_docs, *semantic_docs]:
+            key = str(doc.metadata.get("chunk_id") or "") or doc.page_content[:120]
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            merged.append(doc)
+            if len(merged) >= max_chunks:
+                break
+        return merged
+
     def retrieve(
         self,
         query: str,

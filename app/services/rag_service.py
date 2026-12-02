@@ -2,53 +2,20 @@ from pathlib import Path
 
 from app.core.config import settings
 from app.core.constants import UPLOAD_FOLDER
-from app.core.engineering import is_engineering_query
 from app.core.logger import get_logger
 from app.core.security import safe_session_dir
 from app.llm.chain import RAGChain
 from app.llm.client import LLMClient
 from app.retrieval.retriever import Retriever
+from app.services.query_understanding import (
+    EVALUATIVE_KEYWORDS,
+    SUMMARY_KEYWORDS,
+    build_search_query,
+    classify_query_intent,
+)
 from app.vectorstore.pinecone import PineconeManager
 
 logger = get_logger()
-
-EVALUATIVE_KEYWORDS = [
-    "hire",
-    "hiring",
-    "recruit",
-    "fit",
-    "candidate",
-    "recommend",
-    "should i",
-    "suitability",
-    "qualification",
-    "shortlist",
-]
-
-SUMMARY_KEYWORDS = [
-    "summarize",
-    "summary",
-    "overview",
-    "brief overview",
-    "executive summary",
-    "what is this document about",
-    "what is the document about",
-    "what are the documents about",
-    "tell me about the document",
-    "tell me about this document",
-    "explain this document",
-    "explain the document",
-    "what does this document contain",
-    "what does this file contain",
-    "what is this report about",
-    "what is this file about",
-    "main points",
-    "key points",
-    "key findings",
-    "synopsis",
-    "highlights of the document",
-    "table of contents",
-]
 
 
 class RagService:
@@ -58,26 +25,13 @@ class RagService:
         self.retriever = Retriever()
         self.vectorstore = PineconeManager()
 
-    def _get_search_query(self, question: str) -> tuple[str, bool]:
-        is_summary = any(kw in question.lower() for kw in SUMMARY_KEYWORDS)
-        is_evaluative = any(kw in question.lower() for kw in EVALUATIVE_KEYWORDS)
-        is_eng, discipline, _ = is_engineering_query(question)
-        if is_summary:
-            return (
-                f"{question} introduction overview summary executive summary key findings table of contents conclusion",
-                True,
-            )
-        if is_evaluative:
-            return (
-                f"{question} candidate qualifications skills experience projects education achievements",
-                True,
-            )
-        if is_eng:
-            return (
-                f"{question} {discipline} calculation formula equation standard troubleshooting procedure",
-                True,
-            )
-        return question, False
+    def _get_search_query(
+        self,
+        question: str,
+        active_docs: list[str] | None = None,
+        history: list[dict] | None = None,
+    ) -> tuple[str, bool]:
+        return build_search_query(question, active_docs=active_docs, history=history)
 
     def _check_relevance(
         self,
@@ -85,10 +39,12 @@ class RagService:
         document_id: str | None = None,
         top_k: int = 5,
         session_id: str | None = None,
+        history: list[dict] | None = None,
     ):
         """
         Run a hybrid relevance check before invoking the full LLM chain.
-        Evaluates both dense cosine similarity and BM25 sparse keyword signals.
+        Evaluates dense similarity, BM25 sparse signals, document-overview /
+        whole-detail intents, filename references, and conversation follow-ups.
         Returns (is_relevant, top_score, results).
         """
         base_dir = Path(UPLOAD_FOLDER)
@@ -110,8 +66,11 @@ class RagService:
             logger.info("RagService: No active documents in knowledge base. Bypassing retrieval.")
             return False, 0.0, []
 
-        is_summary = any(kw in question.lower() for kw in SUMMARY_KEYWORDS)
-        search_query, is_broad_query = self._get_search_query(question)
+        intent = classify_query_intent(question, active_docs=active_docs, history=history)
+        is_summary = intent.is_overview
+        search_query, is_broad_query = self._get_search_query(
+            question, active_docs=active_docs, history=history
+        )
 
         # 1. Check Dense candidates
         dense_results = self.retriever.retrieve_dense(
@@ -131,10 +90,20 @@ class RagService:
             session_id=session_id,
         )
 
+        corpus_fallback = []
+        if not dense_results and not bm25_results and (intent.is_overview or intent.mentions_active_doc):
+            overview_docs = self.retriever.get_corpus_overview_chunks(
+                active_docs=active_docs,
+                document_id=document_id,
+                session_id=session_id,
+                max_chunks=min(max(top_k, 5), 10),
+            )
+            corpus_fallback = [(doc, 0.5) for doc in overview_docs]
+
         top_dense_score = dense_results[0][1] if dense_results else 0.0
         top_bm25_score = bm25_results[0][1] if bm25_results else 0.0
 
-        # Adaptive thresholding: Evaluative, Summary & Engineering queries often use cross-domain vocabulary
+        # Adaptive thresholding: Evaluative, Summary, Referential & Engineering queries use broader vocabulary
         effective_dense_threshold = (
             0.45 if is_summary else (0.50 if is_broad_query else settings.RAG_SIMILARITY_THRESHOLD)
         )
@@ -142,18 +111,34 @@ class RagService:
 
         has_dense_match = top_dense_score >= effective_dense_threshold
         has_bm25_match = top_bm25_score >= effective_bm25_threshold
+        has_any_chunks = bool(dense_results or bm25_results or corpus_fallback)
 
-        # For summary queries on active documents, any existing document content is relevant
-        is_relevant = has_dense_match or has_bm25_match or (is_summary and bool(dense_results or bm25_results))
-        top_score = top_dense_score if dense_results else top_bm25_score
+        # For summary/overview queries, active-filename mentions, or direct document-referential
+        # analytical follow-ups (e.g. "Is this relevant for research?"), pass grounded chunks to RAGChain.
+        is_doc_meta_match = has_any_chunks and (
+            is_summary
+            or intent.mentions_active_doc
+            or intent.has_doc_signal
+        )
+
+        is_relevant = has_dense_match or has_bm25_match or is_doc_meta_match
+        top_score = top_dense_score if dense_results else (top_bm25_score if bm25_results else (0.5 if corpus_fallback else 0.0))
 
         logger.info(
             f"Relevance check: Dense top_score={top_dense_score:.4f} (threshold={effective_dense_threshold:.2f}, match={has_dense_match}), "
             f"BM25 top_score={top_bm25_score:.4f} (threshold={effective_bm25_threshold:.2f}, match={has_bm25_match}), "
-            f"is_summary={is_summary} -> is_relevant={is_relevant}"
+            f"is_summary={is_summary}, doc_signal={intent.has_doc_signal} -> is_relevant={is_relevant}"
         )
 
-        primary_results = dense_results if (dense_results and has_dense_match) else (bm25_results if has_bm25_match else (dense_results or bm25_results))
+        primary_results = (
+            dense_results
+            if (dense_results and has_dense_match)
+            else (
+                bm25_results
+                if has_bm25_match
+                else (dense_results or bm25_results or corpus_fallback)
+            )
+        )
         return is_relevant, top_score, primary_results
 
     def ask(
@@ -166,7 +151,7 @@ class RagService:
         session_id: str | None = None,
     ):
         is_relevant, top_score, results = self._check_relevance(
-            question, document_id=document_id, top_k=top_k, session_id=session_id
+            question, document_id=document_id, top_k=top_k, session_id=session_id, history=history
         )
 
         if not is_relevant:

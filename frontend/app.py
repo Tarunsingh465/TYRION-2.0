@@ -864,7 +864,7 @@ with tab_chat:
                                 ensure_backend_session()
                                 chat_payload = {
                                     "question": prompt,
-                                    "history": st.session_state.messages[:-1][-4:],
+                                    "history": st.session_state.messages[:-1][-6:],
                                 }
                                 response = requests.post(
                                     f"{API_URL}/chat",
