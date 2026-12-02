@@ -237,3 +237,102 @@ def match_conversational_intent(query: str, has_documents: bool = False) -> Opti
                 }
 
     return None
+
+
+# Post-retrieval social & emotional tone patterns:
+# Evaluated ONLY AFTER document retrieval confirms the phrase is not part of an uploaded document.
+POST_RETRIEVAL_TONE_PATTERNS = [
+    {
+        "id": "tone_praise_appreciation",
+        "tone": "positive",
+        "patterns": [
+            r"\b(?:good|great|nice|awesome|amazing|fantastic|wonderful|excellent|brilliant|superb)\s+(?:job|work|one|answer|response|effort|stuff)\b",
+            r"\b(?:well\s+done|nicely\s+done|nailed\s+it|spot\s+on|you\s+rock|kudos|bravo|respect|chef(?:'s)?\s+kiss)\b",
+            r"\b(?:very\s+helpful|super\s+helpful|that\s+helped|helped\s+a\s+lot|saved\s+my\s+day|love\s+(?:this|it)|appreciated)\b",
+            r"^(?:impressive|brilliant|superb|fantastic|excellent|wonderful|amazing|gg|good\s+bot)(?:\s+(?:bro|man|buddy|friend|ai|tyrion))?$",
+        ],
+        "response": "Thank you! Glad that helped 😊 Feel free to ask another question or upload more files anytime.",
+    },
+    {
+        "id": "tone_frustration_anger",
+        "tone": "frustrated",
+        "patterns": [
+            r"\b(?:useless|stupid|dumb|idiot|trash|garbage|pathetic|terrible|horrible|awful|sucks?|worst|broken)\b",
+            r"\b(?:annoying|frustrating|frustrated|irritating|ridiculous|nonsense|bullshit|wtf|what\s+the\s+hell|shut\s+up|hate\s+this|waste\s+of\s+time|disappointed)\b",
+            r"\b(?:wrong\s+answer|bad\s+answer|bad\s+job|poor\s+response|not\s+helpful|not\s+working|makes\s+no\s+sense|not\s+making\s+sense)\b",
+            r"\b(?:didnt\s+understand|not\s+understanding|wrong\s+with\s+you|cant\s+even\s+understand|messing\s+up)\b",
+        ],
+        "response": (
+            "I hear your frustration, and I'm sorry that missed the mark. "
+            "Share the specific question or section you're looking at, and I'll give you a clearer, direct answer."
+        ),
+    },
+    {
+        "id": "tone_casual_acknowledgment_banter",
+        "tone": "casual",
+        "patterns": [
+            r"^(?:makes\s+sense|gotcha|understood|fair\s+enough|noted|oh\s+okay|oh\s+i\s+see|i\s+see|alright\s+then|okay\s+then)\b",
+            r"^(?:no\s+worries|no\s+problem|np|never\s+mind|nvm|all\s+good|its\s+fine|thats\s+fine|fine\s+then)\b",
+            r"^(?:just\s+(?:testing|checking)|testing(?:\s+123)?|are\s+you\s+there|you\s+there|hello\s+there|hey\s+man|hey\s+bro|yo|sup|heya)\b",
+            r"^(?:good\s+night|sweet\s+dreams|catch\s+you\s+later|cheers|lol|lmao|haha+|wow+|hmm+)(?:\s+(?:bro|man|buddy|friend))?$",
+        ],
+        "response": "Got it! Let me know whenever you want to dive into your documents or ask another question.",
+    },
+]
+
+_FACTUAL_OPENER_PATTERN = re.compile(
+    r"^(?:who\s+(?:is|was|are|were|won|invented|founded|wrote|created|discovered|built)|"
+    r"when\s+(?:did|was|were|will)|where\s+(?:is|are|was|were)|"
+    r"how\s+(?:many|much|tall|old|far|long|fast|heavy|to\s+(?:bake|cook|make|play))|"
+    r"what\s+(?:is|was|are|were)\s+the\s+(?:capital|population|currency|recipe|score|weather|price|distance|date|winner|rule|height|age)|"
+    r"write\s+(?:a|an|me)\s+(?:poem|story|essay|song|letter|code|script)|"
+    r"translate\b|bake\b|cook\b|recipe\s+for\b)",
+    re.IGNORECASE,
+)
+
+_FIRST_OR_SECOND_PERSON_SOCIAL = re.compile(
+    r"\b(?:i|im|ive|me|my|you|your|youre|thanks|thank|sorry|bro|man|buddy|friend|"
+    r"angry|upset|mad|annoyed|happy|glad|appreciate|great|good|bad|feel|feeling)\b",
+    re.IGNORECASE,
+)
+
+
+def match_post_retrieval_tone(query: str) -> Optional[dict]:
+    """
+    Zero-token classifier for social/emotional remarks (praise, frustration/anger, casual banter)
+    invoked AFTER document retrieval confirms the phrase is not grounded document content.
+    """
+    clean = normalize_query(query)
+    if not clean:
+        return None
+
+    for entry in POST_RETRIEVAL_TONE_PATTERNS:
+        for pat in entry["patterns"]:
+            if re.search(pat, clean):
+                return {
+                    "id": entry["id"],
+                    "tone": entry["tone"],
+                    "response": entry["response"],
+                }
+    return None
+
+
+def looks_like_external_factual_query(query: str) -> bool:
+    """
+    Quickly reject clear external trivia/factual prompts at zero LLM cost before invoking
+    any conversational classifier (e.g., "Who is the father of Nation?").
+    """
+    clean = normalize_query(query)
+    if not clean:
+        return True
+    if _FACTUAL_OPENER_PATTERN.search(clean):
+        return True
+
+    words = clean.split()
+    has_qmark = "?" in (query or "")
+    # Long factual questions without personal/emotional conversation cues belong to Out-of-Domain
+    if has_qmark and len(words) >= 6 and not _FIRST_OR_SECOND_PERSON_SOCIAL.search(clean):
+        return True
+    if len(words) >= 12 and not _FIRST_OR_SECOND_PERSON_SOCIAL.search(clean):
+        return True
+    return False

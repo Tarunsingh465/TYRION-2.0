@@ -5,7 +5,11 @@ from app.core.constants import UPLOAD_FOLDER
 from app.core.engineering import is_engineering_query
 from app.core.logger import get_logger
 from app.core.security import safe_session_dir
-from app.services.conversational_engine import match_conversational_intent
+from app.services.conversational_engine import (
+    looks_like_external_factual_query,
+    match_conversational_intent,
+    match_post_retrieval_tone,
+)
 from app.services.greeting_service import GreetingService
 from app.services.query_understanding import detect_prompt_injection
 from app.services.rag_service import RagService
@@ -147,6 +151,53 @@ class ChatService:
             mode=retrieval_mode,
         )
 
+    def _try_conversational_fallback(
+        self,
+        question: str,
+        history: list[dict] | None,
+        session_id: Optional[str],
+        client_ip: Optional[str],
+    ) -> Optional[dict]:
+        """
+        Handle casual conversation, praise/appreciation, or user frustration AFTER document
+        retrieval finds nothing relevant. Runs zero-token tone rules first, skips obvious
+        external factual trivia at zero cost, and only falls back to a tiny capped LLM check
+        (<=90 tokens) for unseen social/emotional phrasing.
+        """
+        tone_match = match_post_retrieval_tone(question)
+        if tone_match:
+            logger.info(
+                f"Post-retrieval zero-token tone matched ({tone_match['id']}, tone={tone_match['tone']})."
+            )
+            return self._log_if_session(
+                session_id,
+                client_ip,
+                question,
+                {"answer": tone_match["response"], "sources": []},
+                route=f"conversational_{tone_match['tone']}",
+            )
+
+        if looks_like_external_factual_query(question):
+            return None
+
+        llm_tone = self.greeting_service.classify_and_reply_conversational(
+            question,
+            history=history,
+        )
+        if llm_tone:
+            logger.info(
+                f"Post-retrieval low-token tone classifier matched (tone={llm_tone['tone']})."
+            )
+            return self._log_if_session(
+                session_id,
+                client_ip,
+                question,
+                {"answer": llm_tone["answer"], "sources": []},
+                route=f"conversational_{llm_tone['tone']}",
+            )
+
+        return None
+
     def chat(
         self,
         question: str,
@@ -245,6 +296,10 @@ class ChatService:
                         route="engineering_fallback",
                     )
 
+                conv_reply = self._try_conversational_fallback(question, history, session_id, client_ip)
+                if conv_reply is not None:
+                    return conv_reply
+
                 logger.info("No documents uploaded and non-engineering query. Rejecting out-of-domain request with 0 sources.")
                 return self._log_if_session(
                     session_id,
@@ -337,6 +392,10 @@ class ChatService:
                             route="engineering_fallback",
                         )
 
+                    conv_reply = self._try_conversational_fallback(question, history, session_id, client_ip)
+                    if conv_reply is not None:
+                        return conv_reply
+
                     doc_names = f" (`{', '.join(active_docs)}`)" if active_docs else ""
                     return self._log_if_session(
                         session_id,
@@ -368,6 +427,10 @@ class ChatService:
                             route="engineering_fallback",
                         )
                     else:
+                        conv_reply = self._try_conversational_fallback(question, history, session_id, client_ip)
+                        if conv_reply is not None:
+                            return conv_reply
+
                         logger.info("LLM indicated context-miss for non-engineering query. Returning out-of-domain message without sources.")
                         return self._log_if_session(
                             session_id,

@@ -153,7 +153,8 @@ _REFERENTIAL_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:so\s+|and\s+|then\s+)?(?:why|how|what\s+about|elaborate|explain\s+(?:more|further|that|this)|"
+        r"^(?:so\s+|and\s+|then\s+)?(?:(?:why|how)(?:\s+(?:does|did|is|are|can)\s+(?:this|that|it|these|those|they)|\s+so|\s*\??$)|"
+        r"what\s+about|elaborate|explain\s+(?:more|further|that|this)|"
         r"tell\s+me\s+more|more\s+details?|go\s+deeper|simplify|in\s+simple\s+words|what\s+else)\b",
         re.IGNORECASE,
     ),
