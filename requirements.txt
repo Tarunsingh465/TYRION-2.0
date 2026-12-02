@@ -28,6 +28,7 @@ google-genai
 
 # Document Parsers
 pypdf
+pypdfium2
 python-docx
 python-pptx
 

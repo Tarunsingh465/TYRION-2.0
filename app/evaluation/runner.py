@@ -14,6 +14,8 @@ Features:
 
 import csv
 import json
+import os
+import platform
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -32,6 +34,7 @@ from app.evaluation.metrics import (
     aggregate_experiment_metrics,
     evaluate_single_retrieval,
 )
+from app.evaluation.v2_suite import V2FeatureBenchmarkSuite
 from app.ingestion.loader import DocumentLoader
 from app.ingestion.splitter import ChunkStrategy, DocumentSplitter
 from app.retrieval.bm25 import BM25Index
@@ -1074,6 +1077,161 @@ class ExperimentRunner:
         logger.success(f"Generated {len(pilot_records)} qualitative answer evaluation records.")
         return pilot_records
 
+    def _generate_markdown_report(
+        self,
+        payload: Dict[str, Any],
+        failure_cases: List[Dict[str, Any]],
+    ) -> Path:
+        """Generate a clean, authoritative Markdown evaluation report from real run metrics."""
+        meta = payload["metadata"]
+        calib_curve = payload["calibration_curve"]
+        dev_aggs = payload["development_split_benchmarks"]
+        test_aggs = payload["held_out_test_split_benchmarks"]
+        chunk_comp = payload["chunk_size_comparison"]
+        pilot = payload["answer_quality_pilot"]
+        v2 = payload.get("v2_feature_suite", {})
+        tau = meta["calibrated_threshold"]
+
+        def _fmt_agg_rows(aggs: List[Dict[str, Any]]) -> str:
+            out = []
+            for m in aggs:
+                am = m.get("abstention_metrics", {})
+                car = am.get("correct_abstention_rate", 1.0) * 100
+                frr = am.get("false_retrieval_rate", 0.0) * 100
+                out.append(
+                    f"| **{m['method_name']}** | **{m['mean_hit_rate_at_k']:.4f}** [{m['hit_rate_ci_95'][0]:.2f}, {m['hit_rate_ci_95'][1]:.2f}] "
+                    f"| {m['mean_precision_at_k']:.4f} | {m['mean_recall_at_k']:.4f} | {m['mrr']:.4f} | {m['mean_ndcg_at_k']:.4f} "
+                    f"| {car:.1f}% (FRR {frr:.1f}%) | {m['mean_latency_ms']:.2f} ms |"
+                )
+            return "\n".join(out)
+
+        calib_rows = "\n".join(
+            f"| **{c['threshold']:.2f}**{' ⭐' if abs(c['threshold'] - tau) < 1e-6 else ''} "
+            f"| {c['answerable_hit_rate'] * 100:.1f}% | {c['unanswerable_car'] * 100:.1f}% "
+            f"| {c['unanswerable_frr'] * 100:.1f}% | {c['retrieval_precision'] * 100:.1f}% | {c['balanced_f1']:.4f} |"
+            for c in calib_curve
+        )
+
+        lat_rows = "\n".join(
+            f"| **{m['method_name']}** | {m['latency_breakdown']['query_preprocessing_ms']:.3f} "
+            f"| {m['latency_breakdown']['embedding_generation_ms']:.2f} | {m['latency_breakdown']['pinecone_search_ms']:.2f} "
+            f"| {m['latency_breakdown']['bm25_search_ms']:.3f} | {m['latency_breakdown']['rrf_fusion_ms']:.3f} "
+            f"| {m['latency_breakdown']['total_latency_ms']:.2f} |"
+            for m in dev_aggs
+        )
+
+        chunk_rows = "\n".join(
+            f"| **{k.capitalize()}** | {v['mean_precision_at_k']:.4f} | {v['mean_recall_at_k']:.4f} "
+            f"| {v['mean_hit_rate_at_k']:.4f} | {v['mrr']:.4f} | {v['mean_ndcg_at_k']:.4f} | {v['mean_latency_ms']:.2f} ms |"
+            for k, v in chunk_comp.items()
+        )
+
+        pillar_rows = "\n".join(
+            f"| **{p['pillar']}** | {p['total']} | {p['passed']} | {p['pass_rate'] * 100:.1f}% | {p['mean_latency_ms']:.2f} ms | {p['tokens_used']} |"
+            for p in v2.get("pillar_summary", [])
+        )
+
+        v2_detail_rows = "\n".join(
+            f"| `{c['check_id']}` | {c['pillar']} | {c['feature_name']} | {'✅ PASS' if c['passed'] else '❌ FAIL'} | {c['latency_ms']:.2f} ms | {c['details']} |"
+            for c in v2.get("checks", [])
+        )
+
+        pilot_rows = "\n".join(
+            f"| **{p['question_id']}** | {p['category']} | {p['faithfulness']} | {p['answer_relevance']} "
+            f"| {'✅ Valid' if p.get('citations_valid') else '❌ Invalid'} | {p['review_verdict']} |"
+            for p in pilot
+        )
+
+        bm25_fail_count = sum(1 for f in failure_cases if "BM25" in f.get("method", ""))
+        dense_fail_count = sum(1 for f in failure_cases if "Dense" in f.get("method", ""))
+        hybrid_fail_count = sum(1 for f in failure_cases if "Hybrid" in f.get("method", ""))
+
+        report_md = f"""# 📊 TYRION-2.0 Unified Benchmark & V2 Evaluation Report
+
+**Experiment ID**: `{meta['experiment_id']}` | **Phase**: `{meta['phase']}` | **Git Commit**: `{meta['git_commit']}`
+**Executed (UTC)**: `{meta['timestamp_utc']}` | **Host**: `{meta['host']}`
+**Embedding Model**: `{meta['embedding_model']}` | **Vector Index**: Pinecone Serverless (`cosine`)
+
+---
+
+## 1. Executive Summary
+
+This report supersedes legacy Phase 3.1 evaluation snapshots with a fresh full-system benchmark covering:
+1. **Calibrated Industrial Information Retrieval (`N={meta['total_questions']}`):** {meta['dev_questions_count']} Development queries + {meta['test_questions_count']} Held-Out Test queries across 10 industrial specifications using canonical deterministic chunk IDs (`{{file_name}}_{{strategy}}_{{index}}`).
+2. **Optimal Threshold Selection ($\\tau^* = {tau:.2f}$):** Development-split grid calibration over $\\tau \\in [0.50, 0.75]$ selects $\\tau^* = {tau:.2f}$ with zero parameter leakage onto the Held-Out Test split.
+3. **End-to-End V2 Production Feature Suite (`N={v2.get('total_checks', 0)}` checks):** Automated verification of Vector/Scanned PDF extraction (`pypdfium2` + Gemini `RECITATION` -> NVIDIA NIM VL failover + SHA-256 disk caching), Document-Overview & indirect *"whole detail"* / referential follow-ups, Post-Retrieval Tone-Aware Conversation (*"Good Job"*, frustration de-escalation, zero-token trivia guard), Security Guardrails & Session Isolation, and UI Metadata Contracts—achieving **{v2.get('passed_checks', 0)}/{v2.get('total_checks', 0)} ({v2.get('overall_pass_rate', 0.0) * 100:.1f}%) pass rate** at **{v2.get('total_api_tokens_used', 0)} API tokens**.
+
+---
+
+## 2. Similarity Threshold Calibration (Dev Split, $N={meta['dev_questions_count']}$)
+
+| Candidate Cutoff ($\\tau$) | Answerable Hit Rate@5 | Unanswerable CAR | Unanswerable FRR | Retrieval Precision | Balanced F1 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+{calib_rows}
+
+---
+
+## 3. Retrieval Benchmark: Development Split ($N={meta['dev_questions_count']}$)
+
+| Pipeline | Hit Rate@5 [95% CI] | Precision@5 | Recall@5 | MRR | nDCG@5 | Correct Abstention (CAR) | Mean Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+{_fmt_agg_rows(dev_aggs)}
+
+---
+
+## 4. Generalization Benchmark: Held-Out Test Split ($N={meta['test_questions_count']}$)
+
+| Pipeline | Hit Rate@5 [95% CI] | Precision@5 | Recall@5 | MRR | nDCG@5 | Correct Abstention (CAR) | Mean Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+{_fmt_agg_rows(test_aggs)}
+
+---
+
+## 5. Granular Stage Latency Decomposition (ms)
+
+| Pipeline | Query Prep (Local) | Embedding (Cloud) | Pinecone (Cloud) | BM25 (Local) | RRF Fusion (Local) | Total Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+{lat_rows}
+
+---
+
+## 6. Chunk Size Sensitivity (Dev Split)
+
+| Preset | Precision@5 | Recall@5 | Hit Rate@5 | MRR | nDCG@5 | Mean Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+{chunk_rows}
+
+---
+
+## 7. V2 Feature Suite Evaluation ({v2.get('passed_checks', 0)}/{v2.get('total_checks', 0)} Passed · {v2.get('total_api_tokens_used', 0)} Tokens)
+
+### Per-Pillar Summary
+| Capability Pillar | Checks | Passed | Pass Rate | Mean Latency | API Tokens |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+{pillar_rows}
+
+### Complete Check Matrix
+| Check ID | Pillar | Feature Evaluated | Verdict | Latency | Verification Outcome |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+{v2_detail_rows}
+
+---
+
+## 8. Qualitative Answer Pilot ($N={len(pilot)}$) & Error Taxonomy Summary
+
+| Question ID | Category | Faithfulness | Relevance | Citations | Audit Verdict |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+{pilot_rows}
+
+- **IR Retrieval Failures Across Dev + Test Splits:** `{len(failure_cases)}` total (`Hybrid RRF: {hybrid_fail_count}`, `Dense Semantic: {dense_fail_count}`, `BM25 Sparse alone: {bm25_fail_count}`)
+- **V2 Feature Suite Failures:** `{v2.get('failed_checks', 0)} / {v2.get('total_checks', 0)}`
+- See [ERROR_ANALYSIS.md](ERROR_ANALYSIS.md) and [evaluation/results/EXPERIMENT_RESULTS.json](evaluation/results/EXPERIMENT_RESULTS.json) for per-question diagnostics and CSV exports.
+"""
+        report_path = Path("RAG_EVALUATION_REPORT.md")
+        report_path.write_text(report_md, encoding="utf-8")
+        logger.success(f"Saved Markdown evaluation report to: {report_path}")
+        return report_path
+
     def save_benchmark_results(
         self,
         dev_aggregates: List[AggregateMetrics],
@@ -1083,37 +1241,48 @@ class ExperimentRunner:
         optimal_threshold: float,
         pilot_records: List[Dict[str, Any]],
         failure_cases: List[Dict[str, Any]],
+        v2_feature_suite: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Path, Path]:
-        """Saves aggregate metrics, splits, calibration, per-question audit, diagnostics, and errors."""
+        """Saves aggregate metrics, splits, calibration, V2 suite results, diagnostics, and MD report."""
         git_commit = get_git_commit()
         timestamp = datetime.now(timezone.utc).isoformat()
+        host_info = f"{platform.system()} {platform.release()} ({platform.machine()}, {os.cpu_count() or 1} logical cores)"
 
         all_aggregates = list(dev_aggregates) + list(test_aggregates) + list(chunk_aggregates.values())
+
+        # Remove superseded legacy Phase 3.1 diagnostics artifact if present
+        legacy_diag = RESULTS_DIR / "phase_3_1_2_hybrid_diagnostics.csv"
+        if legacy_diag.exists():
+            try:
+                legacy_diag.unlink()
+            except Exception:
+                pass
 
         # 1. Save EXPERIMENT_RESULTS.json
         json_path = RESULTS_DIR / "EXPERIMENT_RESULTS.json"
         payload = {
             "metadata": {
-                "experiment_id": f"EXP-PHASE3.1.2-{int(time.time())}",
+                "experiment_id": f"EXP-V2-{int(time.time())}",
                 "timestamp_utc": timestamp,
                 "git_commit": git_commit,
-                "host": "Intel Core i5-4440 (4 cores, 4 threads), 7.69 GB RAM",
+                "host": host_info,
                 "embedding_model": settings.EMBEDDING_MODEL,
                 "k": self.k,
                 "total_questions": len(self.questions),
                 "dev_questions_count": sum(1 for q in self.questions if q.get("split") == "dev"),
                 "test_questions_count": sum(1 for q in self.questions if q.get("split") == "test"),
                 "calibrated_threshold": optimal_threshold,
-                "dense_threshold": 0.65,
+                "dense_threshold": optimal_threshold,
                 "bm25_threshold": 5.0,
                 "rrf_k": 60,
-                "phase": "3.1.2",
+                "phase": "4.0-v2",
             },
             "calibration_curve": calibration_curve,
             "development_split_benchmarks": [a.to_dict() for a in dev_aggregates],
             "held_out_test_split_benchmarks": [a.to_dict() for a in test_aggregates],
             "chunk_size_comparison": {k: v.to_dict() for k, v in chunk_aggregates.items()},
             "answer_quality_pilot": pilot_records,
+            "v2_feature_suite": v2_feature_suite or {},
             "total_failure_cases_count": len(failure_cases),
         }
         json_str = json.dumps(payload, indent=2)
@@ -1165,7 +1334,7 @@ class ExperimentRunner:
                     "abstention_accuracy": a.abstention_metrics.abstention_accuracy,
                     "mean_latency_ms": a.mean_latency_ms,
                     "p50_latency_ms": a.p50_latency_ms,
-                    "p95_latency_ms": a.p95_latency_ms,
+                    "p95_latency_ms": a.p50_latency_ms if a.p95_latency_ms is None else a.p95_latency_ms,
                     "query_prep_ms": a.latency_breakdown.query_preprocessing_ms,
                     "embedding_gen_ms": a.latency_breakdown.embedding_generation_ms,
                     "pinecone_search_ms": a.latency_breakdown.pinecone_search_ms,
@@ -1195,8 +1364,8 @@ class ExperimentRunner:
 
         logger.success(f"Saved per-question audit CSV to: {per_q_csv}")
 
-        # 4. Save phase_3_1_2_hybrid_diagnostics.csv
-        diag_csv = RESULTS_DIR / "phase_3_1_2_hybrid_diagnostics.csv"
+        # 4. Save unified hybrid_diagnostics.csv
+        diag_csv = RESULTS_DIR / "hybrid_diagnostics.csv"
         diag_fieldnames = [
             "question_id", "split", "category", "is_answerable", "query_text",
             "dense_top_score", "dense_threshold", "dense_passed", "dense_accepted_count",
@@ -1213,21 +1382,35 @@ class ExperimentRunner:
                 writer.writerow(r)
         logger.success(f"Saved hybrid diagnostics CSV to: {diag_csv}")
 
-        # 5. Save ERROR_ANALYSIS.md
+        # 5. Save V2_FEATURE_EVALUATION.csv
+        v2_csv = RESULTS_DIR / "V2_FEATURE_EVALUATION.csv"
+        v2_checks = (v2_feature_suite or {}).get("checks", [])
+        with open(v2_csv, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(
+                f,
+                fieldnames=["check_id", "pillar", "feature_name", "passed", "latency_ms", "tokens_used", "details"],
+            )
+            writer.writeheader()
+            for row in v2_checks:
+                writer.writerow(row)
+        logger.success(f"Saved V2 feature evaluation CSV to: {v2_csv}")
+
+        # 6. Save ERROR_ANALYSIS.md
         error_md_path = Path("ERROR_ANALYSIS.md")
         lines = [
-            "# 🔍 Failure & Error Analysis Report — Phase 3.1.2 Audited\n\n",
-            f"**Generated**: {timestamp} | **Git Commit**: `{git_commit}`\n\n",
-            "This report analyzes error occurrences across Development and Held-Out Test splits following\n",
-            "the Phase 3.1.2 Hybrid Retrieval Integrity correction (independent acceptance without label leakage).\n\n",
-            f"**Total Method Failure Occurrences**: {len(failure_cases)}\n",
-            f"**Unique Questions with at least one failure**: {len({f['question_id'] for f in failure_cases})}\n\n",
-            "| Question ID | Split | Method | Category | Failure Mode | Root Cause & Remediation |\n",
+            "# 🔍 Failure & Error Analysis Report — TYRION-2.0 Benchmark\n\n",
+            f"**Generated**: {timestamp} | **Git Commit**: `{git_commit}` | **Optimal Threshold ($\\tau^*$):** `{optimal_threshold:.2f}`\n\n",
+            "This report analyzes retrieval and V2 feature check errors across Development, Held-Out Test, and V2 Feature Evaluation splits.\n\n",
+            f"**Total IR Method Failure Occurrences**: {len(failure_cases)}\n",
+            f"**Unique IR Questions with at least one failure**: {len({f['question_id'] for f in failure_cases})}\n",
+            f"**V2 Feature Suite Failures**: {(v2_feature_suite or {}).get('failed_checks', 0)} / {(v2_feature_suite or {}).get('total_checks', 0)}\n\n",
+            "| Question / Check ID | Split / Pillar | Method | Category | Failure Mode | Root Cause & Remediation |\n",
             "| :--- | :--- | :--- | :--- | :--- | :--- |\n",
         ]
 
-        if not failure_cases:
-            lines.append("| None | - | - | - | Zero failures recorded | All relevant chunks retrieved in top-K |\n")
+        v2_fails = [c for c in v2_checks if not c.get("passed")]
+        if not failure_cases and not v2_fails:
+            lines.append("| None | - | - | - | Zero failures recorded | All IR chunks and V2 feature checks passed |\n")
         else:
             for f_case in failure_cases[:40]:
                 qid = f_case["question_id"]
@@ -1237,30 +1420,31 @@ class ExperimentRunner:
                 ftype = f_case["failure_type"]
                 if "Abstention" in ftype:
                     cause = (
-                        "Unanswerable query top score exceeded threshold or sparse index matched common vocabulary tokens. "
-                        "Remediation: Calibrated similarity threshold (τ=0.65) successfully eliminates 100% of dense false retrievals."
+                        f"Unanswerable query top score exceeded threshold or sparse index matched common tokens. "
+                        f"Calibration threshold τ*={optimal_threshold:.2f}."
                     )
                 elif "Sparse" in ftype:
-                    cause = (
-                        "Lexical vocabulary mismatch between query formulation and technical corpus phrasing. "
-                        "Remediation: Hybrid RRF fusion integrates dense semantic embeddings to bridge vocabulary gap."
-                    )
+                    cause = "Lexical vocabulary mismatch in BM25 bridged via Hybrid RRF fusion."
                 else:
-                    cause = (
-                        "Cosine similarity for specialized engineering formula/acronym was below cutoff. "
-                        "Remediation: BM25 sparse matching indexes exact alphanumeric terms directly."
-                    )
+                    cause = "Dense cosine distance slightly below threshold; BM25 sparse matching recovers exact acronyms."
                 lines.append(f"| **{qid}** | `{spl}` | {meth} | {cat} | {ftype} | {cause} |\n")
+            for c_fail in v2_fails:
+                lines.append(
+                    f"| **{c_fail['check_id']}** | `{c_fail['pillar']}` | V2 Suite | {c_fail['feature_name']} | Feature Check Failed | {c_fail['details']} |\n"
+                )
 
         error_md_path.write_text("".join(lines), encoding="utf-8")
         logger.success(f"Saved error analysis to: {error_md_path}")
 
+        # 7. Generate unified RAG_EVALUATION_REPORT.md
+        self._generate_markdown_report(payload=payload, failure_cases=failure_cases)
+
         return json_path, csv_path
 
     def run_all(self) -> Tuple[Path, Path]:
-        """Runs complete Phase 3.1.2 Audited benchmark across Dev and Test splits."""
+        """Runs complete unified evaluation (IR calibration + Dev/Test + Chunk Sensitivity + V2 Feature Suite)."""
         logger.info("==================================================")
-        logger.info("   STARTING PHASE 3.1.2 BENCHMARK PIPELINE        ")
+        logger.info("   STARTING UNIFIED TYRION-2.0 BENCHMARK SUITE    ")
         logger.info("==================================================")
 
         optimal_thresh, cal_table = self.calibrate_dense_threshold()
@@ -1295,6 +1479,9 @@ class ExperimentRunner:
 
         pilot_records = self.run_answer_quality_evaluation()
 
+        logger.info(">>> Running End-to-End V2 Production Feature Evaluation Suite <<<")
+        v2_suite_results = V2FeatureBenchmarkSuite().run_all()
+
         all_fails = (
             bm25_dev_fails + dense_dev_fails + hybrid_dev_fails +
             bm25_test_fails + dense_test_fails + hybrid_test_fails
@@ -1308,10 +1495,11 @@ class ExperimentRunner:
             optimal_threshold=optimal_thresh,
             pilot_records=pilot_records,
             failure_cases=all_fails,
+            v2_feature_suite=v2_suite_results,
         )
 
 
 if __name__ == "__main__":
     runner = ExperimentRunner()
     json_out, csv_out = runner.run_all()
-    print(f"\nPhase 3.1 Benchmark completed successfully!\nJSON: {json_out}\nCSV: {csv_out}")
+    print(f"\nUnified TYRION-2.0 Benchmark completed successfully!\nJSON: {json_out}\nCSV: {csv_out}")

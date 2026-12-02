@@ -446,6 +446,124 @@ class TestMultimodalVision(unittest.TestCase):
         extractor = TabularExtractor()
         self.assertIsNotNone(extractor.vision_client)
 
+    def test_pdf_vector_outlined_page_renders_and_extracts_via_pypdfium2(self):
+        """Verify PDF pages with 0 extractable text and 0 XObject images render via pypdfium2."""
+        # Build a valid single-page PDF with drawn vector strokes (no text strings, no raster images)
+        vector_pdf_path = self.test_dir / "vector_outlined_syllabus.pdf"
+        stream_data = b"q 2 w 0 0 0 RG 50 700 400 40 re S 60 650 m 300 650 l S Q"
+        objs = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << >> >>\nendobj\n",
+            f"4 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("ascii") + stream_data + b"\nendstream\nendobj\n",
+        ]
+        pdf_buf = bytearray(b"%PDF-1.4\n")
+        offsets = [0]
+        for obj in objs:
+            offsets.append(len(pdf_buf))
+            pdf_buf.extend(obj)
+        xref_pos = len(pdf_buf)
+        pdf_buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+        for off in offsets[1:]:
+            pdf_buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+        pdf_buf.extend(
+            f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+        )
+        vector_pdf_path.write_bytes(bytes(pdf_buf))
+
+        pdf_extractor = PdfExtractor()
+        with patch.object(pdf_extractor.vision_client, "analyze_image", return_value=self.mock_vision_output) as mock_vis:
+            docs = pdf_extractor.extract(vector_pdf_path)
+
+        mock_vis.assert_called_once()
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0].metadata["doc_type"], "scanned_page_vision")
+        self.assertEqual(docs[0].metadata["file_name"], "vector_outlined_syllabus.pdf")
+        self.assertIn("PG-101", docs[0].page_content)
+
+    def test_vision_disk_cache_handles_normalized_jpeg_bytes(self):
+        """Verify ImageVisionCache persists cleanly even when normalized_jpeg_bytes is in metadata."""
+        from app.vision.cache import ImageVisionCache
+
+        cache_dir = self.test_dir / "vision_cache_sub"
+        cache = ImageVisionCache.__new__(ImageVisionCache)
+        cache.cache_dir = cache_dir
+        cache.cache_dir.mkdir(parents=True, exist_ok=True)
+        cache._memory_cache = {}
+        import threading
+        cache._rw_lock = threading.Lock()
+        cache._initialized = True
+
+        res = self.mock_vision_output.model_copy(
+            update={"metadata": {"provider": "gemini", "normalized_jpeg_bytes": b"\xff\xd8\xff\xe0\x00\x10"}}
+        )
+        raw_payload = b"sample_image_payload_for_cache_test"
+        cache.set(raw_payload, "gemini-3.5-flash-lite", res)
+
+        # Clear memory tier so get() MUST load from persisted JSON file on disk
+        cache._memory_cache.clear()
+        loaded = cache.get(raw_payload, "gemini-3.5-flash-lite")
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.ocr_text, self.mock_vision_output.ocr_text)
+        self.assertTrue(loaded.metadata.get("from_cache"))
+
+    def test_gemini_recitation_triggers_nim_vl_failover_immediately(self):
+        """Verify RECITATION block on Gemini fails over immediately to NVIDIA NIM VL and caches result."""
+        from app.vision.cache import ImageVisionCache
+        from app.vision.quota_manager import VisionQuotaManager
+
+        provider = GeminiVisionProvider(api_key="mock_gemini_key", model_name="gemini-3.5-flash-lite")
+        mock_cand = MagicMock()
+        mock_cand.finish_reason = "FinishReason.RECITATION"
+        mock_resp = MagicMock()
+        mock_resp.text = ""
+        mock_resp.candidates = [mock_cand]
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_resp
+        provider._client = mock_client
+
+        test_img = Image.new("RGB", (180, 180), color="white")
+        with patch.object(settings, "ALLOW_CLOUD_VISION_PROCESSING", True):
+            gem_res = provider.analyze_image(test_img)
+
+        # Must fail fast on RECITATION (only 1 API call, not 3 futile retries)
+        self.assertEqual(gem_res.processing_status, "recitation_blocked")
+        mock_client.models.generate_content.assert_called_once()
+
+        # Verify VisionClient routes failed/recitation Gemini response to NimVisionProvider
+        from app.vision.client import NimVisionProvider
+        nim = NimVisionProvider(api_key="mock_nim_key")
+        vc = VisionClient.__new__(VisionClient)
+        vc.cloud_provider = provider
+        vc.nim_fallback_provider = nim
+        vc.local_provider = LocalOcrProvider()
+        vc.local_provider._tesseract_available = False
+        vc.cache = MagicMock()
+        vc.cache.get.return_value = None
+        vc.quota_manager = MagicMock()
+        vc.quota_manager.can_make_cloud_call.return_value = (True, "OK")
+        vc.quota_manager._concurrency_semaphore = MagicMock()
+        vc.quota_manager._concurrency_semaphore.__enter__ = MagicMock(return_value=None)
+        vc.quota_manager._concurrency_semaphore.__exit__ = MagicMock(return_value=False)
+
+        mock_nim_http = MagicMock()
+        mock_nim_http.status_code = 200
+        mock_nim_http.json.return_value = {
+            "choices": [{"message": {"content": "Module 1: Digital Marketing, SEO, PPC"}}]
+        }
+
+        with patch.object(settings, "ALLOW_CLOUD_VISION_PROCESSING", True), \
+             patch.object(settings, "ENABLE_IMAGE_ANALYSIS", True), \
+             patch("app.vision.client.requests.post", return_value=mock_nim_http) as mock_post:
+            final_res = vc.analyze_image(test_img, prompt_hint="DMSEO Syllabus.pdf Page 1")
+
+        mock_post.assert_called_once()
+        self.assertEqual(final_res.processing_status, "success")
+        self.assertEqual(final_res.metadata["provider"], "nvidia_nim_vl")
+        self.assertIn("Module 1: Digital Marketing", final_res.ocr_text)
+        vc.cache.set.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

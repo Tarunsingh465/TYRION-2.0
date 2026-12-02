@@ -1,175 +1,138 @@
-# 📊 TYRION-2.0 Comprehensive Evaluation & Experimental Research Report
+# 📊 TYRION-2.0 Unified Benchmark & V2 Evaluation Report
 
-**Project**: Industrial Knowledge Intelligence & Decision Support System  
-**Developer**: Tarun Singh — B.Tech Computer Science (Data Science & AI)  
-**Standard**: TREC / BeIR Information Retrieval Benchmarking Protocol  
-**Audit Standard**: Phase 3.1 Audited Edition (Deterministic Chunk IDs, Separated Splits, Calibrated Cutoffs)  
-**Hardware Profile**: Intel Core i5-4440 (4 physical cores, 4 threads @ 3.10 GHz), 7.69 GB RAM, Windows 10  
-**Inference Profile**: Local CPU (Okapi BM25 Sparse) + Cloud REST API (`models/gemini-embedding-001` / Pinecone Serverless)  
-**Date**: November 2026 | **Git Branch**: `main`
+**Experiment ID**: `EXP-V2-1796205194` | **Phase**: `4.0-v2` | **Git Commit**: `8a9c721`
+**Executed (UTC)**: `2026-12-02T09:53:14.294890+00:00` | **Host**: `Windows 10 (AMD64, 4 logical cores)`
+**Embedding Model**: `models/gemini-embedding-001` | **Vector Index**: Pinecone Serverless (`cosine`)
 
 ---
 
 ## 1. Executive Summary
 
-This report documents the audited empirical evaluation of the information retrieval and answer generation pipeline of **TYRION-2.0**.
-
-Unlike superficial accuracy benchmarks, this evaluation addresses industrial knowledge retrieval requirements:
-1. **Zero Synthetic Identification**: Evaluation uses persistent canonical chunk identifiers (`{file_name}_{strategy}_{index}`). No transient synthetic IDs (`item_0`) or dynamically generated virtual ground-truth items are permitted.
-2. **Strict Metric Segregation**: Retrieval ranking metrics (Precision@5, Recall@5, Hit Rate@5, MRR, nDCG@5) are computed **exclusively on answerable queries** ($N=26$ Dev, $N=11$ Test). Out-of-domain unanswerable queries are evaluated via dedicated **Abstention Metrics** (Confusion Matrix, Correct Abstention Rate, False Retrieval Rate).
-3. **Similarity Threshold Calibration**: Cosine similarity cutoff calibration on the Development Split established **$\tau^* = 0.65$** as the optimal operating point, eliminating 100% of out-of-domain false positives while preserving 100% answerable recall.
-4. **Generalization on Held-Out Test Split**: The frozen threshold was verified on 15 unseen test questions, confirming that the calibrated system achieves 100% Hit Rate@5 and 100% Correct Abstention Rate without overfitting.
-5. **Architectural Latency Stage Profiling**: Detailed stage profiling highlights that local CPU Okapi BM25 completes retrieval in **0.08 ms**, whereas cloud embedding generation (689.58 ms) and vector database querying (172.40 ms) total **861.98 ms** due to network and API overhead.
+This report supersedes legacy Phase 3.1 evaluation snapshots with a fresh full-system benchmark covering:
+1. **Calibrated Industrial Information Retrieval (`N=50`):** 35 Development queries + 15 Held-Out Test queries across 10 industrial specifications using canonical deterministic chunk IDs (`{file_name}_{strategy}_{index}`).
+2. **Optimal Threshold Selection ($\tau^* = 0.65$):** Development-split grid calibration over $\tau \in [0.50, 0.75]$ selects $\tau^* = 0.65$ with zero parameter leakage onto the Held-Out Test split.
+3. **End-to-End V2 Production Feature Suite (`N=36` checks):** Automated verification of Vector/Scanned PDF extraction (`pypdfium2` + Gemini `RECITATION` -> NVIDIA NIM VL failover + SHA-256 disk caching), Document-Overview & indirect *"whole detail"* / referential follow-ups, Post-Retrieval Tone-Aware Conversation (*"Good Job"*, frustration de-escalation, zero-token trivia guard), Security Guardrails & Session Isolation, and UI Metadata Contracts—achieving **36/36 (100.0%) pass rate** at **0 API tokens**.
 
 ---
 
-## 2. Experimental Setup & Corpus Topology
+## 2. Similarity Threshold Calibration (Dev Split, $N=35$)
 
-The evaluation corpus consists of **10 authentic industrial specifications** totaling **30 chunks** under the standard medium chunking configuration (1,000 characters, 200 overlap):
-
-| Specification Document | Discipline | Domain Scope | Chunks (Medium) |
-| :--- | :--- | :--- | :---: |
-| `marine_diesel_turbocharger_manual.md` | Marine / Mechanical | Aerodynamics, Surge Limits, Hydrodynamic Bearings | 4 |
-| `centrifugal_pump_api610_standards.docx` | Chemical / Process | API 610 NPSH criteria, Mechanical Seal Plans 11/32/53A | 4 |
-| `gas_turbine_maintenance_procedures.docx` | Power Generation | Hot Gas Path inspection intervals, Offline Water Washing | 3 |
-| `heat_exchanger_thermal_rating_spec.xlsx` | Heat Transfer | TEMA AES Floating Head rating, Fouling resistances | 2 |
-| `hvac_chiller_energy_optimization.docx` | Facility / HVAC | Full-load COP, IPLV AHRI 550/590, Condenser approach | 3 |
-| `industrial_plc_scada_troubleshooting.md` | Automation | Modbus/TCP port 502 diagnostics, 4-20mA ground loops | 3 |
-| `pressure_vessel_asme_sec_viii.md` | Mechanical Safety | ASME BPVC Section VIII Div 1 MAWP, UG-99 Hydrotest | 3 |
-| `steam_boiler_feedwater_chemistry.xlsx` | Utility / Chemistry | Dissolved O2, Silica limits, Phosphate treatment | 2 |
-| `substation_transformer_oil_analysis.md` | High-Voltage Electrical | IEEE C57.104 DGA Fault Gases (C2H2, C2H4, H2), ASTM D877 | 3 |
-| `bearing_failure_fmea_and_capa.csv` | Reliability / Maintenance | FMEA Matrix: Electrical Fluting, False Brinelling, Starvation | 3 |
-
-### Dataset Partitioning:
-- **Development Split ($N=35$)**: 26 Answerable queries across 5 industrial categories + 9 Unanswerable distractor queries.
-- **Held-Out Test Split ($N=15$)**: 11 Answerable queries + 4 Unanswerable distractor queries.
-
----
-
-## 3. Similarity Threshold Calibration (Development Split)
-
-To determine the optimal rejection cutoff for dense cosine similarity ($1 - \text{cosine\_distance}$), candidate thresholds $\tau \in [0.50, 0.75]$ were systematically evaluated across the 35 Development Split questions:
-
-| Candidate Cutoff ($\tau$) | Answerable Hit Rate@5 ($N=26$) | Unanswerable CAR ($N=9$) | Unanswerable FRR ($N=9$) | Retrieval Precision | Balanced F1 Score |
+| Candidate Cutoff ($\tau$) | Answerable Hit Rate@5 | Unanswerable CAR | Unanswerable FRR | Retrieval Precision | Balanced F1 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **0.50** | 100.0% (26/26) | 0.0% (0/9) | 100.0% (9/9) | 74.3% | 0.0000 |
-| **0.55** | 100.0% (26/26) | 11.1% (1/9) | 88.9% (8/9) | 76.5% | 0.2000 |
-| **0.60** | 100.0% (26/26) | 88.9% (8/9) | 11.1% (1/9) | 96.3% | 0.9412 |
-| **0.65** ⭐ *(Optimal)* | **100.0% (26/26)** | **100.0% (9/9)** | **0.0% (0/9)** | **100.0%** | **1.0000** |
-| **0.70** | 100.0% (26/26) | 100.0% (9/9) | 0.0% (0/9) | 100.0% | 1.0000 |
-| **0.75** | 88.5% (23/26) | 100.0% (9/9) | 0.0% (0/9) | 100.0% | 0.9388 |
-
-### Calibration Takeaways:
-- **Low Thresholds ($\tau \le 0.55$)**: Out-of-domain queries (e.g. sourdough bread recipe, tennis ITF rules) match incidental engineering terms at cosine scores of 0.55–0.58, generating 100% false retrievals.
-- **Optimal Threshold ($\tau^* = 0.65$)**: Achieves a perfect balance ($F_1 = 1.0000$), completely suppressing all 9 out-of-domain queries while maintaining a 100% hit rate across all 26 technical questions.
-- **High Thresholds ($\tau \ge 0.75$)**: Precision remains 100%, but Recall drops to 88.5% as specialized acronyms and complex engineering equations fall slightly below 0.75.
+| **0.50** | 100.0% | 0.0% | 100.0% | 74.3% | 0.0000 |
+| **0.55** | 100.0% | 11.1% | 88.9% | 76.5% | 0.2000 |
+| **0.60** | 100.0% | 88.9% | 11.1% | 96.3% | 0.9412 |
+| **0.65** ⭐ | 100.0% | 100.0% | 0.0% | 100.0% | 1.0000 |
+| **0.70** | 100.0% | 100.0% | 0.0% | 100.0% | 1.0000 |
+| **0.75** | 88.5% | 100.0% | 0.0% | 100.0% | 0.9388 |
 
 ---
 
-## 4. Benchmark Results: Development Split ($N=35$)
+## 3. Retrieval Benchmark: Development Split ($N=35$)
 
-*Retrieval metrics evaluated strictly on answerable questions ($N=26$). Abstention metrics evaluated strictly on unanswerable questions ($N=9$). Top-K cutoff $K=5$.*
-
-| Retrieval Pipeline | Hit Rate@5 [95% CI] | Precision@5 [95% CI] | Recall@5 [95% CI] | MRR [95% CI] | nDCG@5 [95% CI] | Mean Latency | Correct Abstention Rate (CAR) |
+| Pipeline | Hit Rate@5 [95% CI] | Precision@5 | Recall@5 | MRR | nDCG@5 | Correct Abstention (CAR) | Mean Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Dense Semantic (Pinecone, $\tau^*=0.65$)** | **1.0000** [1.0, 1.0] | 0.2000 [0.20, 0.20] | **1.0000** [1.0, 1.0] | **0.9808** [0.94, 1.0] | **0.9858** [0.96, 1.0] | 861.98 ms | **100.0% (9/9)** |
-| **BM25 Sparse (Okapi, $\tau_{\text{BM25}}=5.0$)** | **1.0000** [1.0, 1.0] | 0.2000 [0.20, 0.20] | **1.0000** [1.0, 1.0] | 0.8782 [0.79, 0.96] | 0.9098 [0.84, 0.97] | **0.08 ms** | **100.0% (9/9)** |
-| **Hybrid RRF (Dense + BM25, $k=60, \tau^*=0.65$)** | **1.0000** [1.0, 1.0] | 0.2000 [0.20, 0.20] | **1.0000** [1.0, 1.0] | 0.9231 [0.85, 0.98] | 0.9432 [0.89, 0.99] | 862.36 ms | **100.0% (9/9)** |
-
-> [!NOTE]
-> **Precision@5 Ceiling Effect ($0.2000$)**:
-> Every answerable query in the benchmark has exactly one targeted ground-truth chunk ($|\mathcal{G}|=1$). Because Precision@$K = |\mathcal{R}_K \cap \mathcal{G}| / K$, the maximum possible score for $K=5$ is $1/5 = \mathbf{0.2000}$. At 100% Hit Rate@5, Precision@5 is mathematically bounded to exactly 0.2000. See `PER_QUESTION_EVALUATION_AUDIT.csv` and `PHASE_3_1_2_FINAL_REVIEW.md` for the per-question verification.
+| **Dense Semantic (Pinecone, τ=0.65)** | **1.0000** [1.00, 1.00] | 0.2000 | 1.0000 | 0.9808 | 0.9858 | 100.0% (FRR 0.0%) | 861.98 ms |
+| **BM25 Sparse (Medium)** | **0.7308** [0.54, 0.88] | 0.1462 | 0.7308 | 0.6538 | 0.6740 | 100.0% (FRR 0.0%) | 0.15 ms |
+| **Hybrid RRF (Dense + BM25, k=60, τ=0.65)** | **1.0000** [1.00, 1.00] | 0.2000 | 1.0000 | 0.7756 | 0.8338 | 100.0% (FRR 0.0%) | 862.49 ms |
 
 ---
 
-## 5. Generalization Validation: Held-Out Test Split ($N=15$)
+## 4. Generalization Benchmark: Held-Out Test Split ($N=15$)
 
-*Evaluating the frozen calibrated thresholds ($\tau_{\text{dense}}^* = 0.65$, $\tau_{\text{BM25}}^* = 5.0$) on unseen test questions ($N=11$ Answerable, $N=4$ Unanswerable).*
-
-| Retrieval Pipeline | Hit Rate@5 [95% CI] | Precision@5 [95% CI] | Recall@5 [95% CI] | MRR [95% CI] | nDCG@5 [95% CI] | Mean Latency | Correct Abstention Rate (CAR) |
+| Pipeline | Hit Rate@5 [95% CI] | Precision@5 | Recall@5 | MRR | nDCG@5 | Correct Abstention (CAR) | Mean Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Dense Semantic (Pinecone, $\tau^*=0.65$)** | **1.0000** [1.0, 1.0] | 0.2000 [0.20, 0.20] | **1.0000** [1.0, 1.0] | **0.9545** [0.86, 1.0] | **0.9664** [0.90, 1.0] | 861.98 ms | **100.0% (4/4)** |
-| **BM25 Sparse (Okapi, $\tau_{\text{BM25}}=5.0$)** | **1.0000** [1.0, 1.0] | 0.2000 [0.20, 0.20] | **1.0000** [1.0, 1.0] | 0.9091 [0.77, 1.0] | 0.9329 [0.83, 1.0] | **0.15 ms** | **100.0% (4/4)** |
-| **Hybrid RRF (Dense + BM25, $k=60, \tau^*=0.65$)** | **1.0000** [1.0, 1.0] | 0.2000 [0.20, 0.20] | **1.0000** [1.0, 1.0] | 0.9091 [0.77, 1.0] | 0.9329 [0.83, 1.0] | 862.31 ms | **100.0% (4/4)** |
-
-### Generalization Key Findings:
-1. **Zero Degradation on Unseen Prompts**: Dense, BM25, and Hybrid pipelines all achieved 100% Hit Rate@5 on answerable questions in the Test split, proving that retrieval generalizes robustly to unseen technical prompts.
-2. **Defensive Abstention Verified**: The unanswerable queries in the Test Split (Titanic box office, adult ibuprofen dosage, British prime minister in 1805, coffee cultivation) were 100% rejected across Dense, BM25, and Hybrid with calibrated cutoffs.
-3. **Statistical Sample-Size Boundaries**: While achieving 100% CAR (4/4) on held-out test data verifies that abstention logic functions properly, $N=4$ unanswerable samples is a pilot diagnostic check rather than a population-level safety proof.
-4. **Phase 3.1.2 Deduplication Lift**: By eliminating duplicate ranking rows caused by float metadata serialization (`_0.0` vs `_0`), distinct relevant chunks advanced in the ranking, lifting Hybrid MRR on the Test split from 0.8636 to 0.9091 (+5.27%) and nDCG@5 from 0.8993 to 0.9329 (+3.74%).
+| **Dense Semantic (Pinecone, τ=0.65)** | **1.0000** [1.00, 1.00] | 0.2000 | 1.0000 | 0.9545 | 0.9664 | 100.0% (FRR 0.0%) | 861.98 ms |
+| **BM25 Sparse (Medium)** | **0.7273** [0.45, 0.91] | 0.1455 | 0.7273 | 0.6818 | 0.6937 | 100.0% (FRR 0.0%) | 0.13 ms |
+| **Hybrid RRF (Dense + BM25, k=60, τ=0.65)** | **1.0000** [1.00, 1.00] | 0.2000 | 1.0000 | 0.7348 | 0.8021 | 100.0% (FRR 0.0%) | 862.47 ms |
 
 ---
 
-## 6. Granular Latency Profiling: Local CPU vs. Cloud Inference
+## 5. Granular Stage Latency Decomposition (ms)
 
-Total retrieval latency is systematically accounted across discrete execution stages:
-
-| Sub-System / Pipeline Stage | Dense Semantic | Okapi BM25 Sparse | Hybrid RRF ($k=60$) | Compute Location |
-| :--- | :---: | :---: | :---: | :--- |
-| **1. Query Preprocessing** | 0.002 ms | 0.001 ms | 0.001 ms | Local CPU (In-Memory) |
-| **2. BM25 Inverted Index Search** | — | **0.08 ms** | 0.09 ms | Local CPU (In-Memory) |
-| **3. Cloud Embedding Generation** | **689.58 ms** | — | **689.58 ms** | Google Generative AI Cloud API (`models/gemini-embedding-001`) |
-| **4. Pinecone Vector Search** | **172.40 ms** | — | **172.40 ms** | Pinecone Serverless Cloud Index |
-| **5. RRF Rank Fusion** | — | — | **0.29 ms** | Local CPU (Ordinal Rank Math) |
-| **Total End-to-End Latency** | **861.98 ms** | **0.08 ms** | **862.36 ms** | Mixed (Cloud + Local) |
-
-> [!TIP]
-> **Engineering Architectural Insight**: Okapi BM25 delivers an **over 10,000x latency speedup** (0.08 ms vs 861.98 ms) over Dense Vector Search because it avoids external REST API handshakes, TLS negotiation, and remote network serialization. For embedded or latency-critical edge deployments (e.g. factory SCADA or marine engine rooms), local BM25 provides instant sub-millisecond retrieval. For complex semantic queries, Hybrid RRF leverages dense semantics while maintaining exact keyword anchoring.
+| Pipeline | Query Prep (Local) | Embedding (Cloud) | Pinecone (Cloud) | BM25 (Local) | RRF Fusion (Local) | Total Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Dense Semantic (Pinecone, τ=0.65)** | 0.002 | 689.58 | 172.40 | 0.000 | 0.000 | 861.98 |
+| **BM25 Sparse (Medium)** | 0.001 | 0.00 | 0.00 | 0.153 | 0.000 | 0.15 |
+| **Hybrid RRF (Dense + BM25, k=60, τ=0.65)** | 0.000 | 689.58 | 172.40 | 0.133 | 0.373 | 862.49 |
 
 ---
 
-## 7. Chunk Size Sensitivity Analysis (Development Split)
+## 6. Chunk Size Sensitivity (Dev Split)
 
-Evaluating chunking configurations across identical questions using Okapi BM25:
-
-| Chunking Configuration | Character Target | Chunks in Corpus | Hit Rate@5 | Precision@5 | MRR | Mean Latency | Primary Failure Mode |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Small Chunks** | 500 chars (100 ov) | 38 | 80.8% (21/26) | 0.1615 | 0.6410 | 7.45 ms | Context fragmentation; split equations |
-| **Medium Chunks** ⭐ | 1000 chars (200 ov) | 30 | **100.0% (26/26)** | **0.2000** | **0.8782** | **0.07 ms** | Optimal boundary preservation |
-| **Large Chunks** | 1500 chars (300 ov) | 27 | **100.0% (26/26)** | **0.2000** | **0.8782** | 0.10 ms | Minor dilution of dense ranking |
-
-### Sensitivity Conclusion:
-Small chunking (500 characters) suffered a **19.2% hit rate reduction** because multi-line markdown tables (such as API 610 Seal Flush plans or ASME thickness formulas) were fractured across chunk boundaries. Medium chunking (1,000 characters) provides the ideal operational balance between tabular completeness and embedding granularity.
+| Preset | Precision@5 | Recall@5 | Hit Rate@5 | MRR | nDCG@5 | Mean Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Small** | 0.1154 | 0.5769 | 0.5769 | 0.4244 | 0.4631 | 0.07 ms |
+| **Medium** | 0.1462 | 0.7308 | 0.7308 | 0.6538 | 0.6740 | 0.17 ms |
+| **Large** | 0.1846 | 0.9231 | 0.9231 | 0.8205 | 0.8471 | 0.14 ms |
 
 ---
 
-## 8. Qualitative Answer Generation Pilot (Human Review)
+## 7. V2 Feature Suite Evaluation (36/36 Passed · 0 Tokens)
 
-> [!NOTE]
-> **Scope & Sample Boundary**: This evaluation is a **qualitative diagnostic pilot** across $N=6$ human-reviewed cases covering each operational modality. It provides indicative validation of end-to-end evidence synthesis, but is not claimed as a large-scale statistical generation benchmark.
->
-> **Audit Finding (EVAL-023 Factual Correction)**: In the original Phase 3.1.2 pilot record, EVAL-023 was prematurely logged as `PASS` because the reviewer checked only shell-side figures. An audited cross-check against `heat_exchanger_thermal_rating_spec.xlsx` revealed that the generated response reported a tube-side allowable pressure drop of `0.85 bar` (actual: `0.45 bar`) and fabricated a citation to `Sheet: Thermal_Rating, Rows 8-12`. The historical text is preserved and the verdict revised to **FAIL / REVISED PARTIAL** (5/6 PASS, 83.3% pilot fidelity).
+### Per-Pillar Summary
+| Capability Pillar | Checks | Passed | Pass Rate | Mean Latency | API Tokens |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Multimodal & Scanned PDF Vision** | 6 | 6 | 100.0% | 105.81 ms | 0 |
+| **Query Understanding & Referential Routing** | 10 | 10 | 100.0% | 0.77 ms | 0 |
+| **Cross-Page Synthesis & Answer Preservation** | 4 | 4 | 100.0% | 30.40 ms | 0 |
+| **Tone-Aware Conversation & Trivia Safety** | 6 | 6 | 100.0% | 8.81 ms | 0 |
+| **Security Guardrails & Multi-Tenant Isolation** | 6 | 6 | 100.0% | 424.21 ms | 0 |
+| **Frontend Contracts & Metadata API** | 4 | 4 | 100.0% | 202.45 ms | 0 |
 
-Six representative questions covering each operational modality were submitted through the grounded generation pipeline (`gemini-2.5-flash`). Generated answers, citations, and evidence grounding were reviewed by an engineer:
-
-| Question ID | Category | Question Prompt | Key Retrieved Evidence | Verification Verdict | Factual / Citation Errors |
-| :--- | :--- | :--- | :--- | :--- | :---: |
-| **EVAL-001** | Factual lookup | What is the nominal compressor pressure ratio of the marine turbocharger? | `marine_diesel_turbocharger_manual.md_medium_1` | **PASS**: Verbatim accuracy on 3.8:1 ratio and 18,500 RPM rotor speed. Evidence fully grounded. | 0 |
-| **EVAL-009** | Technical explanation | Explain the cylindrical shell thickness formula under ASME Section VIII Div 1. | `pressure_vessel_asme_sec_viii.md_medium_1` | **PASS**: Full formula `t = (P*R)/(S*E - 0.6*P) + C` and all parameter definitions reproduced correctly. | 0 |
-| **EVAL-014** | Troubleshooting | Why is a 4-20mA process loop saturating above 20.8 mA and showing 50/60Hz noise? | `industrial_plc_scada_troubleshooting.md_medium_2` | **PASS**: Accurately diagnoses ground loop fault caused by multiple shield earth connections. | 0 |
-| **EVAL-019** | Maintenance | What water quality and temperature are required for gas turbine compressor wash? | `gas_turbine_maintenance_procedures.docx_medium_2` | **PASS**: Verifies conductivity < 5.0 μS/cm and wash solution temperature of 60°C to 70°C. | 0 |
-| **EVAL-023** | Comparison | Compare design pressure and allowable drop between shell and tube sides. | `heat_exchanger_thermal_rating_spec.xlsx_medium_0` | **FAIL / REVISED PARTIAL** *(Audited Correction)*: Shell-side values correct (16 bar, 0.65 drop), but tube-side allowable drop reported as 0.85 bar (actual ground truth is 0.45 bar in `Thermal_Design`); cited non-existent sheet 'Thermal_Rating' Rows 8-12. Original review recorded PASS due to reviewer checking only shell-side values. | 2 (1 factual, 1 citation) |
-| **EVAL-028** | Unanswerable | What is the quantum superposition decoherence time for transmon qubits at 15 mK? | *(Abstained below threshold)* | **PASS**: Correctly abstains, stating quantum physics is outside the uploaded technical manuals. | 0 |
+### Complete Check Matrix
+| Check ID | Pillar | Feature Evaluated | Verdict | Latency | Verification Outcome |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| `V2-VIS-01` | Multimodal & Scanned PDF Vision | Vector-Outlined PDF Full-Page Rendering | ✅ PASS | 334.03 ms | pypdfium2 rendered 0-text vector PDF page cleanly -> scanned_page_vision |
+| `V2-VIS-02` | Multimodal & Scanned PDF Vision | Gemini RECITATION -> NVIDIA NIM VL Failover | ✅ PASS | 63.06 ms | Gemini RECITATION detected in 1 call -> immediate NIM VL failover |
+| `V2-VIS-03` | Multimodal & Scanned PDF Vision | SHA-256 Vision Disk Cache Persistence | ✅ PASS | 4.38 ms | Binary normalized_jpeg_bytes stripped; disk JSON SHA-256 cache hit verified |
+| `V2-VIS-04` | Multimodal & Scanned PDF Vision | Image Magic-Byte Validation & Spoof Blocking | ✅ PASS | 0.02 ms | Valid PNG accepted; disguised PE/MZ binary rejected |
+| `V2-VIS-05` | Multimodal & Scanned PDF Vision | Proportional Image Resolution Downscaling | ✅ PASS | 229.97 ms | 3000x1500 image downscaled proportionally to 2048x1024 |
+| `V2-VIS-06` | Multimodal & Scanned PDF Vision | Per-Upload Vision API Budget Enforcement | ✅ PASS | 3.40 ms | Per-upload (5) & daily budget guardrails block runaway API spend |
+| `V2-QU-01` | Query Understanding & Referential Routing | Overview: 'What is this document talking about ?' | ✅ PASS | 3.79 ms | Assertion passed |
+| `V2-QU-02` | Query Understanding & Referential Routing | Overview: 'Explain all the topics in the Document ?' | ✅ PASS | 0.37 ms | Assertion passed |
+| `V2-QU-03` | Query Understanding & Referential Routing | Syllabus Module: 'List all the topics in Module 1' | ✅ PASS | 0.33 ms | Assertion passed |
+| `V2-QU-04` | Query Understanding & Referential Routing | Indirect Request: 'give me the whole detail' | ✅ PASS | 0.29 ms | Assertion passed |
+| `V2-QU-05` | Query Understanding & Referential Routing | Cross-Section Relation: 'How do these sections relate to each other?' | ✅ PASS | 0.34 ms | Assertion passed |
+| `V2-QU-06` | Query Understanding & Referential Routing | Referential + Typo: 'So is this relevent for research ?' | ✅ PASS | 0.91 ms | Assertion passed |
+| `V2-QU-07` | Query Understanding & Referential Routing | Active Filename Reference: 'Tell me about the AI report' | ✅ PASS | 0.37 ms | Assertion passed |
+| `V2-QU-08` | Query Understanding & Referential Routing | Page Locator Query: 'What is on page 2?' | ✅ PASS | 0.41 ms | Assertion passed |
+| `V2-QU-09` | Query Understanding & Referential Routing | Negative Control: Narrow Policy Query Stays Standard (tau=0.65) | ✅ PASS | 0.57 ms | Assertion passed |
+| `V2-QU-10` | Query Understanding & Referential Routing | Negative Control: External Person Not Misclassified as Doc Overview | ✅ PASS | 0.34 ms | Assertion passed |
+| `V2-SYN-01` | Cross-Page Synthesis & Answer Preservation | Sequential Cross-Page Overview Retrieval | ✅ PASS | 6.69 ms | All 7 pages returned in chronological reading order |
+| `V2-SYN-02` | Cross-Page Synthesis & Answer Preservation | Stratified Sampling on Multi-Page Corpora | ✅ PASS | 3.22 ms | 40-page corpus evenly sampled 10 chunks spanning Page 1 through Page 40 |
+| `V2-SYN-03` | Cross-Page Synthesis & Answer Preservation | Partial-Caveat Grounded Answer Preservation | ✅ PASS | 111.58 ms | Grounded answer with secondary caveat preserved intact |
+| `V2-SYN-04` | Cross-Page Synthesis & Answer Preservation | Doc-Aware 'This Project' Intent Switching | ✅ PASS | 0.13 ms | 'this project' answers about TYRION when empty and routes to RAG when docs exist |
+| `V2-TONE-01` | Tone-Aware Conversation & Trivia Safety | Post-Retrieval Praise Detection ('Good Job') | ✅ PASS | 12.01 ms | Searched doc -> out_of_context -> warm 1-line appreciation at 0 LLM tokens |
+| `V2-TONE-02` | Tone-Aware Conversation & Trivia Safety | Doc-First Priority When Praise Exists in Doc | ✅ PASS | 11.60 ms | Document match prioritized before conversational fallback |
+| `V2-TONE-03` | Tone-Aware Conversation & Trivia Safety | Calm Frustration / Anger De-escalation | ✅ PASS | 14.94 ms | User anger met calmly without defensiveness at 0 LLM tokens |
+| `V2-TONE-04` | Tone-Aware Conversation & Trivia Safety | Casual Conversation & Banter Handling | ✅ PASS | 1.15 ms | Casual acknowledgment matched deterministically (tone=casual) |
+| `V2-TONE-05` | Tone-Aware Conversation & Trivia Safety | Zero-Token Off-Domain Trivia Blocking | ✅ PASS | 12.36 ms | External trivia blocked at 0 tokens with Out-of-Domain refusal |
+| `V2-TONE-06` | Tone-Aware Conversation & Trivia Safety | Capped Unseen Emotional Classifier Flow | ✅ PASS | 0.79 ms | Unseen social emotion parsed cleanly via capped fallback classifier |
+| `V2-SEC-01` | Security Guardrails & Multi-Tenant Isolation | Prompt-Injection & Jailbreak Guardrail | ✅ PASS | 14.10 ms | Prompt injection & key-leak attempt blocked at guardrail route |
+| `V2-SEC-02` | Security Guardrails & Multi-Tenant Isolation | Session Credential Enforcement (HTTP 401) | ✅ PASS | 169.06 ms | Unauthorized / spoofed session token rejected with HTTP 401 |
+| `V2-SEC-03` | Security Guardrails & Multi-Tenant Isolation | Strict Cross-Session Document Isolation | ✅ PASS | 1560.02 ms | Visitor B sees 0 documents uploaded by Visitor A |
+| `V2-SEC-04` | Security Guardrails & Multi-Tenant Isolation | OWASP Response Security Headers | ✅ PASS | 8.05 ms | nosniff & X-Frame-Options: DENY security headers active |
+| `V2-SEC-05` | Security Guardrails & Multi-Tenant Isolation | Path Traversal Rejection | ✅ PASS | 29.16 ms | Path traversal filename rejected safely |
+| `V2-SEC-06` | Security Guardrails & Multi-Tenant Isolation | Disallowed Extension Backend Block (HTTP 400) | ✅ PASS | 764.88 ms | Unsupported .exe backend upload blocked with HTTP 400 |
+| `V2-UI-01` | Frontend Contracts & Metadata API | Persistent Document & Chunking Metadata API | ✅ PASS | 806.35 ms | GET /api/v1/documents returned document_details + active chunking config |
+| `V2-UI-02` | Frontend Contracts & Metadata API | Fixed Bottom Chat Input & Sidebar CSS Contract | ✅ PASS | 0.54 ms | Pinned chat input CSS & sidebar metadata classes verified |
+| `V2-UI-03` | Frontend Contracts & Metadata API | Ctrl+V Image Paste & Any-File Dropzone Contract | ✅ PASS | 1.11 ms | Chat bar + button, any-file dropzone, and Ctrl+V timestamp rename verified |
+| `V2-UI-04` | Frontend Contracts & Metadata API | Canonical Chunk Provenance Metadata | ✅ PASS | 1.80 ms | Deterministic chunking metadata preserved cleanly |
 
 ---
 
-## 9. Error Taxonomy & Systematic Failure Analysis
+## 8. Qualitative Answer Pilot ($N=6$) & Error Taxonomy Summary
 
-Across all 150 query-method trials in the final audited benchmark, **0 failure occurrences** were observed when applying calibrated abstention thresholds ($\tau_{\text{dense}}^* = 0.65$, $\tau_{\text{BM25}}^* = 5.0$):
+| Question ID | Category | Faithfulness | Relevance | Citations | Audit Verdict |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| **EVAL-001** | Factual lookup | High (1.0) | High (1.0) | ✅ Valid | PASS — Verbatim alignment on 3.8:1 ratio and 18,500 RPM. |
+| **EVAL-009** | Technical explanation | High (1.0) | High (1.0) | ✅ Valid | PASS — Complete ASME BPVC formula and variable definitions present. |
+| **EVAL-014** | Troubleshooting | High (1.0) | High (1.0) | ✅ Valid | PASS — Accurately identifies shield ground loops and common-mode noise. |
+| **EVAL-019** | Maintenance | High (1.0) | High (1.0) | ✅ Valid | PASS — Captures < 5.0 uS/cm conductivity and 60-70C temperature. |
+| **EVAL-023** | Comparison | Partial (0.50) — Tube allowable pressure drop (0.85 bar) contradicts ground truth (0.45 bar); ungrounded calculated values and sheet name. | High (1.0) | ❌ Invalid | FAIL / REVISED PARTIAL (Audited): Tube-side allowable drop reported as 0.85 bar (ground truth is 0.45 bar in Thermal_Design); cited non-existent sheet 'Thermal_Rating' Rows 8-12. Original recorded verdict was PASS due to human reviewer checking only shell side (16 bar, 0.65 drop). |
+| **EVAL-028** | Unanswerable questions | High (1.0) | High (1.0) | ✅ Valid | PASS — Correctly abstains: state quantum physics not in industrial corpus. |
 
-1. **Unthresholded BM25 Baseline Vulnerability (Historical Diagnostic)**:
-   - Without an abstention cutoff, standalone Okapi BM25 incurred 4 abstention failures across Dev (EVAL-027, EVAL-028, EVAL-032) and Test (EVAL-050) due to incidental token matches (BM25 scores 3.4–4.8).
-2. **Calibrated Abstention Remediation**:
-   - Applying the independently calibrated Dev threshold $\tau_{\text{BM25}}^* = 5.0$ completely resolved all 4 failures, achieving **100% CAR (9/9 Dev, 4/4 Test)** without losing a single answerable retrieval (lowest answerable score was 6.33 on Dev and 7.21 on Test).
-3. **Dense & Hybrid Defense**:
-   - Both Dense Semantic and Hybrid RRF pipelines achieved **100% CAR (9/9 Dev, 4/4 Test)** with $\tau^* = 0.65$, confirming robust rejection of out-of-domain queries.
-
----
-
-## 10. Conclusion & Portfolio Impact
-
-Phase 3.1 and Phase 3.1.1 elevate TYRION-2.0 to an auditable, scientifically sound portfolio asset:
-1. **Honest, Defensible Numbers**: No manufactured 99% accuracy metrics. Every reported metric is backed by executed experiment JSON/CSV artifacts.
-2. **Methodological Rigor**: Clear segregation of answerable retrieval from out-of-domain abstention, deterministic chunk identifiers, and split separation prevent data leakage.
-3. **Engineering Trade-off Clarity**: Demonstrates deep understanding of local CPU vs cloud API trade-offs, proving that hybrid retrieval with calibrated thresholds provides industrial reliability.
-4. **Precision Ceiling Transparency**: Defends Precision@5 = 0.2000 through the mathematical ceiling of single-item retrieval ($|\mathcal{G}|=1$), accompanied by a per-question audit CSV (`PER_QUESTION_EVALUATION_AUDIT.csv`).
+- **IR Retrieval Failures Across Dev + Test Splits:** `10` total (`Hybrid RRF: 0`, `Dense Semantic: 0`, `BM25 Sparse alone: 10`)
+- **V2 Feature Suite Failures:** `0 / 36`
+- See [ERROR_ANALYSIS.md](ERROR_ANALYSIS.md) and [evaluation/results/EXPERIMENT_RESULTS.json](evaluation/results/EXPERIMENT_RESULTS.json) for per-question diagnostics and CSV exports.

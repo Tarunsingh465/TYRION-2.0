@@ -1,0 +1,37 @@
+check_id,pillar,feature_name,passed,latency_ms,tokens_used,details
+V2-VIS-01,Multimodal & Scanned PDF Vision,Vector-Outlined PDF Full-Page Rendering,True,334.03,0,pypdfium2 rendered 0-text vector PDF page cleanly -> scanned_page_vision
+V2-VIS-02,Multimodal & Scanned PDF Vision,Gemini RECITATION -> NVIDIA NIM VL Failover,True,63.062,0,Gemini RECITATION detected in 1 call -> immediate NIM VL failover
+V2-VIS-03,Multimodal & Scanned PDF Vision,SHA-256 Vision Disk Cache Persistence,True,4.377,0,Binary normalized_jpeg_bytes stripped; disk JSON SHA-256 cache hit verified
+V2-VIS-04,Multimodal & Scanned PDF Vision,Image Magic-Byte Validation & Spoof Blocking,True,0.021,0,Valid PNG accepted; disguised PE/MZ binary rejected
+V2-VIS-05,Multimodal & Scanned PDF Vision,Proportional Image Resolution Downscaling,True,229.969,0,3000x1500 image downscaled proportionally to 2048x1024
+V2-VIS-06,Multimodal & Scanned PDF Vision,Per-Upload Vision API Budget Enforcement,True,3.404,0,Per-upload (5) & daily budget guardrails block runaway API spend
+V2-QU-01,Query Understanding & Referential Routing,Overview: 'What is this document talking about ?',True,3.785,0,Assertion passed
+V2-QU-02,Query Understanding & Referential Routing,Overview: 'Explain all the topics in the Document ?',True,0.372,0,Assertion passed
+V2-QU-03,Query Understanding & Referential Routing,Syllabus Module: 'List all the topics in Module 1',True,0.325,0,Assertion passed
+V2-QU-04,Query Understanding & Referential Routing,Indirect Request: 'give me the whole detail',True,0.29,0,Assertion passed
+V2-QU-05,Query Understanding & Referential Routing,Cross-Section Relation: 'How do these sections relate to each other?',True,0.34,0,Assertion passed
+V2-QU-06,Query Understanding & Referential Routing,Referential + Typo: 'So is this relevent for research ?',True,0.911,0,Assertion passed
+V2-QU-07,Query Understanding & Referential Routing,Active Filename Reference: 'Tell me about the AI report',True,0.373,0,Assertion passed
+V2-QU-08,Query Understanding & Referential Routing,Page Locator Query: 'What is on page 2?',True,0.411,0,Assertion passed
+V2-QU-09,Query Understanding & Referential Routing,Negative Control: Narrow Policy Query Stays Standard (tau=0.65),True,0.566,0,Assertion passed
+V2-QU-10,Query Understanding & Referential Routing,Negative Control: External Person Not Misclassified as Doc Overview,True,0.344,0,Assertion passed
+V2-SYN-01,Cross-Page Synthesis & Answer Preservation,Sequential Cross-Page Overview Retrieval,True,6.688,0,All 7 pages returned in chronological reading order
+V2-SYN-02,Cross-Page Synthesis & Answer Preservation,Stratified Sampling on Multi-Page Corpora,True,3.224,0,40-page corpus evenly sampled 10 chunks spanning Page 1 through Page 40
+V2-SYN-03,Cross-Page Synthesis & Answer Preservation,Partial-Caveat Grounded Answer Preservation,True,111.578,0,Grounded answer with secondary caveat preserved intact
+V2-SYN-04,Cross-Page Synthesis & Answer Preservation,Doc-Aware 'This Project' Intent Switching,True,0.127,0,'this project' answers about TYRION when empty and routes to RAG when docs exist
+V2-TONE-01,Tone-Aware Conversation & Trivia Safety,Post-Retrieval Praise Detection ('Good Job'),True,12.006,0,Searched doc -> out_of_context -> warm 1-line appreciation at 0 LLM tokens
+V2-TONE-02,Tone-Aware Conversation & Trivia Safety,Doc-First Priority When Praise Exists in Doc,True,11.604,0,Document match prioritized before conversational fallback
+V2-TONE-03,Tone-Aware Conversation & Trivia Safety,Calm Frustration / Anger De-escalation,True,14.937,0,User anger met calmly without defensiveness at 0 LLM tokens
+V2-TONE-04,Tone-Aware Conversation & Trivia Safety,Casual Conversation & Banter Handling,True,1.147,0,Casual acknowledgment matched deterministically (tone=casual)
+V2-TONE-05,Tone-Aware Conversation & Trivia Safety,Zero-Token Off-Domain Trivia Blocking,True,12.357,0,External trivia blocked at 0 tokens with Out-of-Domain refusal
+V2-TONE-06,Tone-Aware Conversation & Trivia Safety,Capped Unseen Emotional Classifier Flow,True,0.787,0,Unseen social emotion parsed cleanly via capped fallback classifier
+V2-SEC-01,Security Guardrails & Multi-Tenant Isolation,Prompt-Injection & Jailbreak Guardrail,True,14.097,0,Prompt injection & key-leak attempt blocked at guardrail route
+V2-SEC-02,Security Guardrails & Multi-Tenant Isolation,Session Credential Enforcement (HTTP 401),True,169.057,0,Unauthorized / spoofed session token rejected with HTTP 401
+V2-SEC-03,Security Guardrails & Multi-Tenant Isolation,Strict Cross-Session Document Isolation,True,1560.022,0,Visitor B sees 0 documents uploaded by Visitor A
+V2-SEC-04,Security Guardrails & Multi-Tenant Isolation,OWASP Response Security Headers,True,8.055,0,nosniff & X-Frame-Options: DENY security headers active
+V2-SEC-05,Security Guardrails & Multi-Tenant Isolation,Path Traversal Rejection,True,29.157,0,Path traversal filename rejected safely
+V2-SEC-06,Security Guardrails & Multi-Tenant Isolation,Disallowed Extension Backend Block (HTTP 400),True,764.876,0,Unsupported .exe backend upload blocked with HTTP 400
+V2-UI-01,Frontend Contracts & Metadata API,Persistent Document & Chunking Metadata API,True,806.349,0,GET /api/v1/documents returned document_details + active chunking config
+V2-UI-02,Frontend Contracts & Metadata API,Fixed Bottom Chat Input & Sidebar CSS Contract,True,0.536,0,Pinned chat input CSS & sidebar metadata classes verified
+V2-UI-03,Frontend Contracts & Metadata API,Ctrl+V Image Paste & Any-File Dropzone Contract,True,1.112,0,"Chat bar + button, any-file dropzone, and Ctrl+V timestamp rename verified"
+V2-UI-04,Frontend Contracts & Metadata API,Canonical Chunk Provenance Metadata,True,1.796,0,Deterministic chunking metadata preserved cleanly

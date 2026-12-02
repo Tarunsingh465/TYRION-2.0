@@ -1,9 +1,9 @@
 {
   "metadata": {
-    "experiment_id": "EXP-PHASE3.1.2-1794632942",
-    "timestamp_utc": "2026-11-14T05:09:02.613262+00:00",
-    "git_commit": "3397696",
-    "host": "Intel Core i5-4440 (4 cores, 4 threads), 7.69 GB RAM",
+    "experiment_id": "EXP-V2-1796205194",
+    "timestamp_utc": "2026-12-02T09:53:14.294890+00:00",
+    "git_commit": "8a9c721",
+    "host": "Windows 10 (AMD64, 4 logical cores)",
     "embedding_model": "models/gemini-embedding-001",
     "k": 5,
     "total_questions": 50,
@@ -13,7 +13,7 @@
     "dense_threshold": 0.65,
     "bm25_threshold": 5.0,
     "rrf_k": 60,
-    "phase": "3.1.2"
+    "phase": "4.0-v2"
   },
   "calibration_curve": [
     {
@@ -176,41 +176,41 @@
       "total_answerable": 26,
       "total_unanswerable": 9,
       "k": 5,
-      "mean_precision_at_k": 0.2,
+      "mean_precision_at_k": 0.1462,
       "precision_ci_95": [
-        0.2,
-        0.2
+        0.1077,
+        0.1769
       ],
-      "mean_recall_at_k": 1.0,
+      "mean_recall_at_k": 0.7308,
       "recall_ci_95": [
-        1.0,
-        1.0
+        0.5385,
+        0.8846
       ],
-      "mean_hit_rate_at_k": 1.0,
+      "mean_hit_rate_at_k": 0.7308,
       "hit_rate_ci_95": [
-        1.0,
-        1.0
+        0.5385,
+        0.8846
       ],
-      "mrr": 0.8782,
+      "mrr": 0.6538,
       "mrr_ci_95": [
-        0.7885,
-        0.9615
+        0.4808,
+        0.8269
       ],
-      "mean_ndcg_at_k": 0.9098,
+      "mean_ndcg_at_k": 0.674,
       "ndcg_ci_95": [
-        0.8438,
-        0.9716
+        0.4959,
+        0.832
       ],
-      "mean_latency_ms": 0.1,
-      "p50_latency_ms": 0.08,
-      "p95_latency_ms": 0.34,
+      "mean_latency_ms": 0.15,
+      "p50_latency_ms": 0.1,
+      "p95_latency_ms": 0.19,
       "latency_breakdown": {
         "query_preprocessing_ms": 0.001,
         "embedding_generation_ms": 0.0,
         "pinecone_search_ms": 0.0,
-        "bm25_search_ms": 0.101,
+        "bm25_search_ms": 0.153,
         "rrf_fusion_ms": 0.0,
-        "total_latency_ms": 0.101
+        "total_latency_ms": 0.153
       },
       "abstention_metrics": {
         "total_unanswerable": 9,
@@ -219,55 +219,55 @@
         "correct_abstention_rate": 1.0,
         "false_retrieval_rate": 0.0,
         "total_answerable": 26,
-        "true_positives": 26,
-        "false_negatives": 0,
-        "abstention_accuracy": 1.0
+        "true_positives": 19,
+        "false_negatives": 7,
+        "abstention_accuracy": 0.8
       },
       "category_breakdown": {
         "Factual lookup": {
           "count": 8,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.7917,
-          "ndcg_at_k": 0.8452,
-          "latency_ms": 0.13
+          "precision_at_k": 0.175,
+          "recall_at_k": 0.875,
+          "hit_rate_at_k": 0.875,
+          "mrr": 0.75,
+          "ndcg_at_k": 0.7827,
+          "latency_ms": 0.14
         },
         "Technical explanation": {
           "count": 5,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.7,
-          "ndcg_at_k": 0.7785,
-          "latency_ms": 0.09
+          "precision_at_k": 0.16,
+          "recall_at_k": 0.8,
+          "hit_rate_at_k": 0.8,
+          "mrr": 0.6,
+          "ndcg_at_k": 0.6524,
+          "latency_ms": 0.1
         },
         "Troubleshooting": {
           "count": 5,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.06
+          "precision_at_k": 0.16,
+          "recall_at_k": 0.8,
+          "hit_rate_at_k": 0.8,
+          "mrr": 0.8,
+          "ndcg_at_k": 0.8,
+          "latency_ms": 0.11
         },
         "Maintenance": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.16
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5,
+          "latency_ms": 0.1
         },
         "Comparison": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.21
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5,
+          "latency_ms": 0.59
         }
       },
       "threshold": null
@@ -294,26 +294,26 @@
         1.0,
         1.0
       ],
-      "mrr": 0.9231,
+      "mrr": 0.7756,
       "mrr_ci_95": [
-        0.8462,
-        0.9808
+        0.6731,
+        0.8782
       ],
-      "mean_ndcg_at_k": 0.9432,
+      "mean_ndcg_at_k": 0.8338,
       "ndcg_ci_95": [
-        0.8864,
-        0.9858
+        0.7587,
+        0.9098
       ],
-      "mean_latency_ms": 862.42,
-      "p50_latency_ms": 862.5,
-      "p95_latency_ms": 862.76,
+      "mean_latency_ms": 862.49,
+      "p50_latency_ms": 862.46,
+      "p95_latency_ms": 863.41,
       "latency_breakdown": {
-        "query_preprocessing_ms": 0.001,
+        "query_preprocessing_ms": 0.0,
         "embedding_generation_ms": 689.58,
         "pinecone_search_ms": 172.4,
-        "bm25_search_ms": 0.11,
-        "rrf_fusion_ms": 0.333,
-        "total_latency_ms": 862.423
+        "bm25_search_ms": 0.133,
+        "rrf_fusion_ms": 0.373,
+        "total_latency_ms": 862.487
       },
       "abstention_metrics": {
         "total_unanswerable": 9,
@@ -332,45 +332,45 @@
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 0.875,
-          "ndcg_at_k": 0.9077,
-          "latency_ms": 862.54
+          "mrr": 0.8125,
+          "ndcg_at_k": 0.8616,
+          "latency_ms": 862.66
         },
         "Technical explanation": {
           "count": 5,
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 0.8,
-          "ndcg_at_k": 0.8524,
-          "latency_ms": 862.58
+          "mrr": 0.6667,
+          "ndcg_at_k": 0.7524,
+          "latency_ms": 862.46
         },
         "Troubleshooting": {
           "count": 5,
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 862.61
+          "mrr": 0.9,
+          "ndcg_at_k": 0.9262,
+          "latency_ms": 862.44
         },
         "Maintenance": {
           "count": 4,
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 862.57
+          "mrr": 0.7083,
+          "ndcg_at_k": 0.7827,
+          "latency_ms": 862.53
         },
         "Comparison": {
           "count": 4,
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 862.55
+          "mrr": 0.75,
+          "ndcg_at_k": 0.8155,
+          "latency_ms": 863.25
         }
       },
       "threshold": 0.65
@@ -487,41 +487,41 @@
       "total_answerable": 11,
       "total_unanswerable": 4,
       "k": 5,
-      "mean_precision_at_k": 0.2,
+      "mean_precision_at_k": 0.1455,
       "precision_ci_95": [
-        0.2,
-        0.2
+        0.0909,
+        0.1818
       ],
-      "mean_recall_at_k": 1.0,
+      "mean_recall_at_k": 0.7273,
       "recall_ci_95": [
-        1.0,
-        1.0
+        0.4545,
+        0.9091
       ],
-      "mean_hit_rate_at_k": 1.0,
+      "mean_hit_rate_at_k": 0.7273,
       "hit_rate_ci_95": [
-        1.0,
-        1.0
+        0.4545,
+        0.9091
       ],
-      "mrr": 0.9091,
+      "mrr": 0.6818,
       "mrr_ci_95": [
-        0.7727,
-        1.0
+        0.4091,
+        0.9091
       ],
-      "mean_ndcg_at_k": 0.9329,
+      "mean_ndcg_at_k": 0.6937,
       "ndcg_ci_95": [
-        0.8322,
-        1.0
+        0.4448,
+        0.9091
       ],
-      "mean_latency_ms": 0.35,
-      "p50_latency_ms": 0.12,
-      "p95_latency_ms": 2.94,
+      "mean_latency_ms": 0.13,
+      "p50_latency_ms": 0.1,
+      "p95_latency_ms": 0.47,
       "latency_breakdown": {
         "query_preprocessing_ms": 0.001,
         "embedding_generation_ms": 0.0,
         "pinecone_search_ms": 0.0,
-        "bm25_search_ms": 0.347,
+        "bm25_search_ms": 0.131,
         "rrf_fusion_ms": 0.0,
-        "total_latency_ms": 0.348
+        "total_latency_ms": 0.131
       },
       "abstention_metrics": {
         "total_unanswerable": 4,
@@ -530,19 +530,19 @@
         "correct_abstention_rate": 1.0,
         "false_retrieval_rate": 0.0,
         "total_answerable": 11,
-        "true_positives": 11,
-        "false_negatives": 0,
-        "abstention_accuracy": 1.0
+        "true_positives": 8,
+        "false_negatives": 3,
+        "abstention_accuracy": 0.8
       },
       "category_breakdown": {
         "Factual lookup": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.875,
-          "ndcg_at_k": 0.9077,
-          "latency_ms": 0.36
+          "precision_at_k": 0.15,
+          "recall_at_k": 0.75,
+          "hit_rate_at_k": 0.75,
+          "mrr": 0.75,
+          "ndcg_at_k": 0.75,
+          "latency_ms": 0.2
         },
         "Maintenance": {
           "count": 2,
@@ -560,25 +560,25 @@
           "hit_rate_at_k": 1.0,
           "mrr": 0.75,
           "ndcg_at_k": 0.8155,
-          "latency_ms": 1.49
+          "latency_ms": 0.26
         },
         "Troubleshooting": {
           "count": 2,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.16
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5,
+          "latency_ms": 0.14
         },
         "Comparison": {
           "count": 1,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.1
+          "precision_at_k": 0.0,
+          "recall_at_k": 0.0,
+          "hit_rate_at_k": 0.0,
+          "mrr": 0.0,
+          "ndcg_at_k": 0.0,
+          "latency_ms": 0.06
         }
       },
       "threshold": null
@@ -605,26 +605,26 @@
         1.0,
         1.0
       ],
-      "mrr": 0.9091,
+      "mrr": 0.7348,
       "mrr_ci_95": [
-        0.7727,
-        1.0
+        0.5606,
+        0.8939
       ],
-      "mean_ndcg_at_k": 0.9329,
+      "mean_ndcg_at_k": 0.8021,
       "ndcg_ci_95": [
-        0.8322,
-        1.0
+        0.6714,
+        0.921
       ],
-      "mean_latency_ms": 862.51,
-      "p50_latency_ms": 862.49,
-      "p95_latency_ms": 863.98,
+      "mean_latency_ms": 862.47,
+      "p50_latency_ms": 862.47,
+      "p95_latency_ms": 863.68,
       "latency_breakdown": {
-        "query_preprocessing_ms": 0.001,
+        "query_preprocessing_ms": 0.0,
         "embedding_generation_ms": 689.58,
         "pinecone_search_ms": 172.4,
-        "bm25_search_ms": 0.103,
-        "rrf_fusion_ms": 0.423,
-        "total_latency_ms": 862.507
+        "bm25_search_ms": 0.098,
+        "rrf_fusion_ms": 0.391,
+        "total_latency_ms": 862.47
       },
       "abstention_metrics": {
         "total_unanswerable": 4,
@@ -643,9 +643,9 @@
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 0.875,
-          "ndcg_at_k": 0.9077,
-          "latency_ms": 862.98
+          "mrr": 0.6875,
+          "ndcg_at_k": 0.7654,
+          "latency_ms": 862.83
         },
         "Maintenance": {
           "count": 2,
@@ -654,7 +654,7 @@
           "hit_rate_at_k": 1.0,
           "mrr": 1.0,
           "ndcg_at_k": 1.0,
-          "latency_ms": 862.6
+          "latency_ms": 862.59
         },
         "Technical explanation": {
           "count": 2,
@@ -663,25 +663,25 @@
           "hit_rate_at_k": 1.0,
           "mrr": 0.75,
           "ndcg_at_k": 0.8155,
-          "latency_ms": 862.41
+          "latency_ms": 862.42
         },
         "Troubleshooting": {
           "count": 2,
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 862.49
+          "mrr": 0.75,
+          "ndcg_at_k": 0.8155,
+          "latency_ms": 862.39
         },
         "Comparison": {
           "count": 1,
           "precision_at_k": 0.2,
           "recall_at_k": 1.0,
           "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 862.64
+          "mrr": 0.3333,
+          "ndcg_at_k": 0.5,
+          "latency_ms": 862.83
         }
       },
       "threshold": 0.65
@@ -695,97 +695,97 @@
       "total_answerable": 26,
       "total_unanswerable": 9,
       "k": 5,
-      "mean_precision_at_k": 0.1615,
+      "mean_precision_at_k": 0.1154,
       "precision_ci_95": [
-        0.1308,
-        0.1923
+        0.0769,
+        0.1538
       ],
-      "mean_recall_at_k": 0.8077,
+      "mean_recall_at_k": 0.5769,
       "recall_ci_95": [
-        0.6538,
-        0.9615
+        0.3846,
+        0.7692
       ],
-      "mean_hit_rate_at_k": 0.8077,
+      "mean_hit_rate_at_k": 0.5769,
       "hit_rate_ci_95": [
-        0.6538,
-        0.9615
+        0.3846,
+        0.7692
       ],
-      "mrr": 0.641,
+      "mrr": 0.4244,
       "mrr_ci_95": [
-        0.4872,
-        0.7885
+        0.2667,
+        0.5961
       ],
-      "mean_ndcg_at_k": 0.6841,
+      "mean_ndcg_at_k": 0.4631,
       "ndcg_ci_95": [
-        0.5343,
-        0.8228
+        0.2992,
+        0.6362
       ],
-      "mean_latency_ms": 0.09,
-      "p50_latency_ms": 0.07,
-      "p95_latency_ms": 0.27,
+      "mean_latency_ms": 0.07,
+      "p50_latency_ms": 0.08,
+      "p95_latency_ms": 0.13,
       "latency_breakdown": {
         "query_preprocessing_ms": 0.0,
         "embedding_generation_ms": 0.0,
         "pinecone_search_ms": 0.0,
-        "bm25_search_ms": 0.086,
+        "bm25_search_ms": 0.072,
         "rrf_fusion_ms": 0.0,
-        "total_latency_ms": 0.086
+        "total_latency_ms": 0.072
       },
       "abstention_metrics": {
         "total_unanswerable": 9,
-        "true_negatives": 8,
-        "false_positives": 1,
-        "correct_abstention_rate": 0.8889,
-        "false_retrieval_rate": 0.1111,
+        "true_negatives": 9,
+        "false_positives": 0,
+        "correct_abstention_rate": 1.0,
+        "false_retrieval_rate": 0.0,
         "total_answerable": 26,
-        "true_positives": 21,
-        "false_negatives": 5,
-        "abstention_accuracy": 0.8286
+        "true_positives": 15,
+        "false_negatives": 11,
+        "abstention_accuracy": 0.6857
       },
       "category_breakdown": {
         "Factual lookup": {
           "count": 8,
-          "precision_at_k": 0.15,
-          "recall_at_k": 0.75,
-          "hit_rate_at_k": 0.75,
-          "mrr": 0.625,
-          "ndcg_at_k": 0.6577,
-          "latency_ms": 0.17
+          "precision_at_k": 0.125,
+          "recall_at_k": 0.625,
+          "hit_rate_at_k": 0.625,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5327,
+          "latency_ms": 0.11
         },
         "Technical explanation": {
           "count": 5,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.7,
-          "ndcg_at_k": 0.7785,
+          "precision_at_k": 0.16,
+          "recall_at_k": 0.8,
+          "hit_rate_at_k": 0.8,
+          "mrr": 0.6,
+          "ndcg_at_k": 0.6524,
           "latency_ms": 0.09
         },
         "Troubleshooting": {
           "count": 5,
-          "precision_at_k": 0.12,
-          "recall_at_k": 0.6,
-          "hit_rate_at_k": 0.6,
-          "mrr": 0.3667,
-          "ndcg_at_k": 0.4262,
-          "latency_ms": 0.06
+          "precision_at_k": 0.08,
+          "recall_at_k": 0.4,
+          "hit_rate_at_k": 0.4,
+          "mrr": 0.1667,
+          "ndcg_at_k": 0.2262,
+          "latency_ms": 0.07
         },
         "Maintenance": {
           "count": 4,
-          "precision_at_k": 0.15,
-          "recall_at_k": 0.75,
-          "hit_rate_at_k": 0.75,
-          "mrr": 0.75,
-          "ndcg_at_k": 0.75,
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5,
           "latency_ms": 0.09
         },
         "Comparison": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.8333,
-          "ndcg_at_k": 0.875,
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.3,
+          "ndcg_at_k": 0.3467,
           "latency_ms": 0.09
         }
       },
@@ -798,41 +798,41 @@
       "total_answerable": 26,
       "total_unanswerable": 9,
       "k": 5,
-      "mean_precision_at_k": 0.2,
+      "mean_precision_at_k": 0.1462,
       "precision_ci_95": [
-        0.2,
-        0.2
+        0.1077,
+        0.1769
       ],
-      "mean_recall_at_k": 1.0,
+      "mean_recall_at_k": 0.7308,
       "recall_ci_95": [
-        1.0,
-        1.0
+        0.5385,
+        0.8846
       ],
-      "mean_hit_rate_at_k": 1.0,
+      "mean_hit_rate_at_k": 0.7308,
       "hit_rate_ci_95": [
-        1.0,
-        1.0
+        0.5385,
+        0.8846
       ],
-      "mrr": 0.8782,
+      "mrr": 0.6538,
       "mrr_ci_95": [
-        0.7885,
-        0.9615
+        0.4808,
+        0.8269
       ],
-      "mean_ndcg_at_k": 0.9098,
+      "mean_ndcg_at_k": 0.674,
       "ndcg_ci_95": [
-        0.8438,
-        0.9716
+        0.4959,
+        0.832
       ],
-      "mean_latency_ms": 0.08,
-      "p50_latency_ms": 0.08,
-      "p95_latency_ms": 0.19,
+      "mean_latency_ms": 0.17,
+      "p50_latency_ms": 0.11,
+      "p95_latency_ms": 0.47,
       "latency_breakdown": {
-        "query_preprocessing_ms": 0.0,
+        "query_preprocessing_ms": 0.001,
         "embedding_generation_ms": 0.0,
         "pinecone_search_ms": 0.0,
-        "bm25_search_ms": 0.083,
+        "bm25_search_ms": 0.17,
         "rrf_fusion_ms": 0.0,
-        "total_latency_ms": 0.083
+        "total_latency_ms": 0.171
       },
       "abstention_metrics": {
         "total_unanswerable": 9,
@@ -841,55 +841,55 @@
         "correct_abstention_rate": 1.0,
         "false_retrieval_rate": 0.0,
         "total_answerable": 26,
-        "true_positives": 26,
-        "false_negatives": 0,
-        "abstention_accuracy": 1.0
+        "true_positives": 19,
+        "false_negatives": 7,
+        "abstention_accuracy": 0.8
       },
       "category_breakdown": {
         "Factual lookup": {
           "count": 8,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.7917,
-          "ndcg_at_k": 0.8452,
-          "latency_ms": 0.15
+          "precision_at_k": 0.175,
+          "recall_at_k": 0.875,
+          "hit_rate_at_k": 0.875,
+          "mrr": 0.75,
+          "ndcg_at_k": 0.7827,
+          "latency_ms": 0.36
         },
         "Technical explanation": {
           "count": 5,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.7,
-          "ndcg_at_k": 0.7785,
-          "latency_ms": 0.09
+          "precision_at_k": 0.16,
+          "recall_at_k": 0.8,
+          "hit_rate_at_k": 0.8,
+          "mrr": 0.6,
+          "ndcg_at_k": 0.6524,
+          "latency_ms": 0.17
         },
         "Troubleshooting": {
           "count": 5,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.07
+          "precision_at_k": 0.16,
+          "recall_at_k": 0.8,
+          "hit_rate_at_k": 0.8,
+          "mrr": 0.8,
+          "ndcg_at_k": 0.8,
+          "latency_ms": 0.14
         },
         "Maintenance": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.09
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5,
+          "latency_ms": 0.24
         },
         "Comparison": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.09
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.5,
+          "hit_rate_at_k": 0.5,
+          "mrr": 0.5,
+          "ndcg_at_k": 0.5,
+          "latency_ms": 0.1
         }
       },
       "threshold": null
@@ -901,41 +901,41 @@
       "total_answerable": 26,
       "total_unanswerable": 9,
       "k": 5,
-      "mean_precision_at_k": 0.2,
+      "mean_precision_at_k": 0.1846,
       "precision_ci_95": [
-        0.2,
+        0.1615,
         0.2
       ],
-      "mean_recall_at_k": 1.0,
+      "mean_recall_at_k": 0.9231,
       "recall_ci_95": [
-        1.0,
+        0.8077,
         1.0
       ],
-      "mean_hit_rate_at_k": 1.0,
+      "mean_hit_rate_at_k": 0.9231,
       "hit_rate_ci_95": [
-        1.0,
+        0.8077,
         1.0
       ],
-      "mrr": 0.8782,
+      "mrr": 0.8205,
       "mrr_ci_95": [
-        0.7885,
-        0.9615
+        0.6987,
+        0.9359
       ],
-      "mean_ndcg_at_k": 0.9098,
+      "mean_ndcg_at_k": 0.8471,
       "ndcg_ci_95": [
-        0.8438,
-        0.9716
+        0.7317,
+        0.9524
       ],
-      "mean_latency_ms": 0.12,
-      "p50_latency_ms": 0.09,
-      "p95_latency_ms": 0.61,
+      "mean_latency_ms": 0.14,
+      "p50_latency_ms": 0.08,
+      "p95_latency_ms": 0.47,
       "latency_breakdown": {
         "query_preprocessing_ms": 0.0,
         "embedding_generation_ms": 0.0,
         "pinecone_search_ms": 0.0,
-        "bm25_search_ms": 0.123,
+        "bm25_search_ms": 0.136,
         "rrf_fusion_ms": 0.0,
-        "total_latency_ms": 0.123
+        "total_latency_ms": 0.137
       },
       "abstention_metrics": {
         "total_unanswerable": 9,
@@ -944,9 +944,9 @@
         "correct_abstention_rate": 1.0,
         "false_retrieval_rate": 0.0,
         "total_answerable": 26,
-        "true_positives": 26,
-        "false_negatives": 0,
-        "abstention_accuracy": 1.0
+        "true_positives": 24,
+        "false_negatives": 2,
+        "abstention_accuracy": 0.9429
       },
       "category_breakdown": {
         "Factual lookup": {
@@ -956,16 +956,16 @@
           "hit_rate_at_k": 1.0,
           "mrr": 0.7917,
           "ndcg_at_k": 0.8452,
-          "latency_ms": 0.31
+          "latency_ms": 0.16
         },
         "Technical explanation": {
           "count": 5,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 0.7,
-          "ndcg_at_k": 0.7785,
-          "latency_ms": 0.11
+          "precision_at_k": 0.16,
+          "recall_at_k": 0.8,
+          "hit_rate_at_k": 0.8,
+          "mrr": 0.6,
+          "ndcg_at_k": 0.6524,
+          "latency_ms": 0.09
         },
         "Troubleshooting": {
           "count": 5,
@@ -974,7 +974,7 @@
           "hit_rate_at_k": 1.0,
           "mrr": 1.0,
           "ndcg_at_k": 1.0,
-          "latency_ms": 0.07
+          "latency_ms": 0.06
         },
         "Maintenance": {
           "count": 4,
@@ -987,12 +987,12 @@
         },
         "Comparison": {
           "count": 4,
-          "precision_at_k": 0.2,
-          "recall_at_k": 1.0,
-          "hit_rate_at_k": 1.0,
-          "mrr": 1.0,
-          "ndcg_at_k": 1.0,
-          "latency_ms": 0.09
+          "precision_at_k": 0.15,
+          "recall_at_k": 0.75,
+          "hit_rate_at_k": 0.75,
+          "mrr": 0.75,
+          "ndcg_at_k": 0.75,
+          "latency_ms": 0.55
         }
       },
       "threshold": null
@@ -1065,12 +1065,12 @@
       ],
       "retrieved_chunk_ids": [
         "industrial_plc_scada_troubleshooting.md_medium_2",
-        "steam_boiler_feedwater_chemistry.xlsx_medium_1",
+        "steam_boiler_feedwater_chemistry.xlsx_medium_0",
         "marine_diesel_turbocharger_manual.md_medium_2"
       ],
       "context_snippets": [
         "## 2. 4-20mA Analog Current Loop Grounding Faults\r\nAnalog process loops (pressure transmitters, thermocouples) are vulnerable to common-mode electrical ground loops.\r\n- Symptoms: A",
-        "| Operating_Pressure_Range_bar   |   Max_Dissolved_Oxygen_ppm | pH_at_25C   |   Max_Silica_SiO2_ppm |   Total_Hardness_ppm_CaCO3 |   Recommended_Phosphate_ppm |\n|:-----------------",
+        "### Sheet: Water_Limits (Rows 1 to 4 of 4)\n\n| Operating_Pressure_Range_bar | Max_Dissolved_Oxygen_ppm | pH_at_25C | Max_Silica_SiO2_ppm | Total_Hardness_ppm_CaCO3 | Recommended_Pho",
         "## 2. Compressor Surge & Critical Limits\r\nCompressor surge occurs when air flow drops below the aerodynamic stability limit while pressure ratio remains high.\r\nKey indicators of im"
       ],
       "faithfulness": "High (1.0)",
@@ -1123,7 +1123,7 @@
         "pressure_vessel_asme_sec_viii.md_medium_2"
       ],
       "context_snippets": [
-        "**Sheet:** `Thermal_Design` | **Rows:** 1\u20132 of 2\n\n| Component   |   Design_Pressure_bar |   Design_Temp_C | Fluid                 |   Allowable_Pressure_Drop_bar |   Fouling_Resist",
+        "### Sheet: Thermal_Design (Rows 1 to 2 of 2)\n\n| Component | Design_Pressure_bar | Design_Temp_C | Fluid | Allowable_Pressure_Drop_bar | Fouling_Resistance_m2K_W |\n| --- | --- | ---",
         "## 1. Maximum Allowable Working Pressure (MAWP) Calculation\r\nFor cylindrical shells under internal design pressure, minimum required thickness t is:\r\nt = (P * R) / (S * E - 0.6 * P",
         "## 2. Hydrostatic Pressure Proof Test Requirements\r\nSection VIII Div 1 paragraph UG-99 mandates standard hydrostatic test pressure:\r\nP_test = 1.3 * MAWP * (S_test / S_design)\r\nWher"
       ],
@@ -1145,10 +1145,10 @@
       "generated_answer": "I cannot answer this question based on the provided technical documentation. The uploaded documents cover industrial machinery specifications (gas turbines, pumps, chillers, boilers, transformers, and pressure vessels) and do not contain information on quantum superposition or trapped-ion decoherence times.",
       "source_citations": [],
       "retrieved_chunk_ids": [
-        "steam_boiler_feedwater_chemistry.xlsx_medium_1"
+        "steam_boiler_feedwater_chemistry.xlsx_medium_0"
       ],
       "context_snippets": [
-        "| Operating_Pressure_Range_bar   |   Max_Dissolved_Oxygen_ppm | pH_at_25C   |   Max_Silica_SiO2_ppm |   Total_Hardness_ppm_CaCO3 |   Recommended_Phosphate_ppm |\n|:-----------------"
+        "### Sheet: Water_Limits (Rows 1 to 4 of 4)\n\n| Operating_Pressure_Range_bar | Max_Dissolved_Oxygen_ppm | pH_at_25C | Max_Silica_SiO2_ppm | Total_Hardness_ppm_CaCO3 | Recommended_Pho"
       ],
       "faithfulness": "High (1.0)",
       "answer_relevance": "High (1.0)",
@@ -1158,5 +1158,394 @@
       "evaluation_scope_note": "Pilot diagnostic sample (N=6) for qualitative auditing; not a comprehensive hallucination benchmark."
     }
   ],
-  "total_failure_cases_count": 0
+  "v2_feature_suite": {
+    "total_checks": 36,
+    "passed_checks": 36,
+    "failed_checks": 0,
+    "overall_pass_rate": 1.0,
+    "total_api_tokens_used": 0,
+    "pillar_summary": [
+      {
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "tokens_used": 0,
+        "pass_rate": 1.0,
+        "mean_latency_ms": 105.811
+      },
+      {
+        "pillar": "Query Understanding & Referential Routing",
+        "total": 10,
+        "passed": 10,
+        "failed": 0,
+        "tokens_used": 0,
+        "pass_rate": 1.0,
+        "mean_latency_ms": 0.772
+      },
+      {
+        "pillar": "Cross-Page Synthesis & Answer Preservation",
+        "total": 4,
+        "passed": 4,
+        "failed": 0,
+        "tokens_used": 0,
+        "pass_rate": 1.0,
+        "mean_latency_ms": 30.404
+      },
+      {
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "tokens_used": 0,
+        "pass_rate": 1.0,
+        "mean_latency_ms": 8.806
+      },
+      {
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "total": 6,
+        "passed": 6,
+        "failed": 0,
+        "tokens_used": 0,
+        "pass_rate": 1.0,
+        "mean_latency_ms": 424.211
+      },
+      {
+        "pillar": "Frontend Contracts & Metadata API",
+        "total": 4,
+        "passed": 4,
+        "failed": 0,
+        "tokens_used": 0,
+        "pass_rate": 1.0,
+        "mean_latency_ms": 202.448
+      }
+    ],
+    "checks": [
+      {
+        "check_id": "V2-VIS-01",
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "feature_name": "Vector-Outlined PDF Full-Page Rendering",
+        "passed": true,
+        "latency_ms": 334.03,
+        "tokens_used": 0,
+        "details": "pypdfium2 rendered 0-text vector PDF page cleanly -> scanned_page_vision"
+      },
+      {
+        "check_id": "V2-VIS-02",
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "feature_name": "Gemini RECITATION -> NVIDIA NIM VL Failover",
+        "passed": true,
+        "latency_ms": 63.062,
+        "tokens_used": 0,
+        "details": "Gemini RECITATION detected in 1 call -> immediate NIM VL failover"
+      },
+      {
+        "check_id": "V2-VIS-03",
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "feature_name": "SHA-256 Vision Disk Cache Persistence",
+        "passed": true,
+        "latency_ms": 4.377,
+        "tokens_used": 0,
+        "details": "Binary normalized_jpeg_bytes stripped; disk JSON SHA-256 cache hit verified"
+      },
+      {
+        "check_id": "V2-VIS-04",
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "feature_name": "Image Magic-Byte Validation & Spoof Blocking",
+        "passed": true,
+        "latency_ms": 0.021,
+        "tokens_used": 0,
+        "details": "Valid PNG accepted; disguised PE/MZ binary rejected"
+      },
+      {
+        "check_id": "V2-VIS-05",
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "feature_name": "Proportional Image Resolution Downscaling",
+        "passed": true,
+        "latency_ms": 229.969,
+        "tokens_used": 0,
+        "details": "3000x1500 image downscaled proportionally to 2048x1024"
+      },
+      {
+        "check_id": "V2-VIS-06",
+        "pillar": "Multimodal & Scanned PDF Vision",
+        "feature_name": "Per-Upload Vision API Budget Enforcement",
+        "passed": true,
+        "latency_ms": 3.404,
+        "tokens_used": 0,
+        "details": "Per-upload (5) & daily budget guardrails block runaway API spend"
+      },
+      {
+        "check_id": "V2-QU-01",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Overview: 'What is this document talking about ?'",
+        "passed": true,
+        "latency_ms": 3.785,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-02",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Overview: 'Explain all the topics in the Document ?'",
+        "passed": true,
+        "latency_ms": 0.372,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-03",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Syllabus Module: 'List all the topics in Module 1'",
+        "passed": true,
+        "latency_ms": 0.325,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-04",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Indirect Request: 'give me the whole detail'",
+        "passed": true,
+        "latency_ms": 0.29,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-05",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Cross-Section Relation: 'How do these sections relate to each other?'",
+        "passed": true,
+        "latency_ms": 0.34,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-06",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Referential + Typo: 'So is this relevent for research ?'",
+        "passed": true,
+        "latency_ms": 0.911,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-07",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Active Filename Reference: 'Tell me about the AI report'",
+        "passed": true,
+        "latency_ms": 0.373,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-08",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Page Locator Query: 'What is on page 2?'",
+        "passed": true,
+        "latency_ms": 0.411,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-09",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Negative Control: Narrow Policy Query Stays Standard (tau=0.65)",
+        "passed": true,
+        "latency_ms": 0.566,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-QU-10",
+        "pillar": "Query Understanding & Referential Routing",
+        "feature_name": "Negative Control: External Person Not Misclassified as Doc Overview",
+        "passed": true,
+        "latency_ms": 0.344,
+        "tokens_used": 0,
+        "details": "Assertion passed"
+      },
+      {
+        "check_id": "V2-SYN-01",
+        "pillar": "Cross-Page Synthesis & Answer Preservation",
+        "feature_name": "Sequential Cross-Page Overview Retrieval",
+        "passed": true,
+        "latency_ms": 6.688,
+        "tokens_used": 0,
+        "details": "All 7 pages returned in chronological reading order"
+      },
+      {
+        "check_id": "V2-SYN-02",
+        "pillar": "Cross-Page Synthesis & Answer Preservation",
+        "feature_name": "Stratified Sampling on Multi-Page Corpora",
+        "passed": true,
+        "latency_ms": 3.224,
+        "tokens_used": 0,
+        "details": "40-page corpus evenly sampled 10 chunks spanning Page 1 through Page 40"
+      },
+      {
+        "check_id": "V2-SYN-03",
+        "pillar": "Cross-Page Synthesis & Answer Preservation",
+        "feature_name": "Partial-Caveat Grounded Answer Preservation",
+        "passed": true,
+        "latency_ms": 111.578,
+        "tokens_used": 0,
+        "details": "Grounded answer with secondary caveat preserved intact"
+      },
+      {
+        "check_id": "V2-SYN-04",
+        "pillar": "Cross-Page Synthesis & Answer Preservation",
+        "feature_name": "Doc-Aware 'This Project' Intent Switching",
+        "passed": true,
+        "latency_ms": 0.127,
+        "tokens_used": 0,
+        "details": "'this project' answers about TYRION when empty and routes to RAG when docs exist"
+      },
+      {
+        "check_id": "V2-TONE-01",
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "feature_name": "Post-Retrieval Praise Detection ('Good Job')",
+        "passed": true,
+        "latency_ms": 12.006,
+        "tokens_used": 0,
+        "details": "Searched doc -> out_of_context -> warm 1-line appreciation at 0 LLM tokens"
+      },
+      {
+        "check_id": "V2-TONE-02",
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "feature_name": "Doc-First Priority When Praise Exists in Doc",
+        "passed": true,
+        "latency_ms": 11.604,
+        "tokens_used": 0,
+        "details": "Document match prioritized before conversational fallback"
+      },
+      {
+        "check_id": "V2-TONE-03",
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "feature_name": "Calm Frustration / Anger De-escalation",
+        "passed": true,
+        "latency_ms": 14.937,
+        "tokens_used": 0,
+        "details": "User anger met calmly without defensiveness at 0 LLM tokens"
+      },
+      {
+        "check_id": "V2-TONE-04",
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "feature_name": "Casual Conversation & Banter Handling",
+        "passed": true,
+        "latency_ms": 1.147,
+        "tokens_used": 0,
+        "details": "Casual acknowledgment matched deterministically (tone=casual)"
+      },
+      {
+        "check_id": "V2-TONE-05",
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "feature_name": "Zero-Token Off-Domain Trivia Blocking",
+        "passed": true,
+        "latency_ms": 12.357,
+        "tokens_used": 0,
+        "details": "External trivia blocked at 0 tokens with Out-of-Domain refusal"
+      },
+      {
+        "check_id": "V2-TONE-06",
+        "pillar": "Tone-Aware Conversation & Trivia Safety",
+        "feature_name": "Capped Unseen Emotional Classifier Flow",
+        "passed": true,
+        "latency_ms": 0.787,
+        "tokens_used": 0,
+        "details": "Unseen social emotion parsed cleanly via capped fallback classifier"
+      },
+      {
+        "check_id": "V2-SEC-01",
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "feature_name": "Prompt-Injection & Jailbreak Guardrail",
+        "passed": true,
+        "latency_ms": 14.097,
+        "tokens_used": 0,
+        "details": "Prompt injection & key-leak attempt blocked at guardrail route"
+      },
+      {
+        "check_id": "V2-SEC-02",
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "feature_name": "Session Credential Enforcement (HTTP 401)",
+        "passed": true,
+        "latency_ms": 169.057,
+        "tokens_used": 0,
+        "details": "Unauthorized / spoofed session token rejected with HTTP 401"
+      },
+      {
+        "check_id": "V2-SEC-03",
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "feature_name": "Strict Cross-Session Document Isolation",
+        "passed": true,
+        "latency_ms": 1560.022,
+        "tokens_used": 0,
+        "details": "Visitor B sees 0 documents uploaded by Visitor A"
+      },
+      {
+        "check_id": "V2-SEC-04",
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "feature_name": "OWASP Response Security Headers",
+        "passed": true,
+        "latency_ms": 8.055,
+        "tokens_used": 0,
+        "details": "nosniff & X-Frame-Options: DENY security headers active"
+      },
+      {
+        "check_id": "V2-SEC-05",
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "feature_name": "Path Traversal Rejection",
+        "passed": true,
+        "latency_ms": 29.157,
+        "tokens_used": 0,
+        "details": "Path traversal filename rejected safely"
+      },
+      {
+        "check_id": "V2-SEC-06",
+        "pillar": "Security Guardrails & Multi-Tenant Isolation",
+        "feature_name": "Disallowed Extension Backend Block (HTTP 400)",
+        "passed": true,
+        "latency_ms": 764.876,
+        "tokens_used": 0,
+        "details": "Unsupported .exe backend upload blocked with HTTP 400"
+      },
+      {
+        "check_id": "V2-UI-01",
+        "pillar": "Frontend Contracts & Metadata API",
+        "feature_name": "Persistent Document & Chunking Metadata API",
+        "passed": true,
+        "latency_ms": 806.349,
+        "tokens_used": 0,
+        "details": "GET /api/v1/documents returned document_details + active chunking config"
+      },
+      {
+        "check_id": "V2-UI-02",
+        "pillar": "Frontend Contracts & Metadata API",
+        "feature_name": "Fixed Bottom Chat Input & Sidebar CSS Contract",
+        "passed": true,
+        "latency_ms": 0.536,
+        "tokens_used": 0,
+        "details": "Pinned chat input CSS & sidebar metadata classes verified"
+      },
+      {
+        "check_id": "V2-UI-03",
+        "pillar": "Frontend Contracts & Metadata API",
+        "feature_name": "Ctrl+V Image Paste & Any-File Dropzone Contract",
+        "passed": true,
+        "latency_ms": 1.112,
+        "tokens_used": 0,
+        "details": "Chat bar + button, any-file dropzone, and Ctrl+V timestamp rename verified"
+      },
+      {
+        "check_id": "V2-UI-04",
+        "pillar": "Frontend Contracts & Metadata API",
+        "feature_name": "Canonical Chunk Provenance Metadata",
+        "passed": true,
+        "latency_ms": 1.796,
+        "tokens_used": 0,
+        "details": "Deterministic chunking metadata preserved cleanly"
+      }
+    ]
+  },
+  "total_failure_cases_count": 10
 }

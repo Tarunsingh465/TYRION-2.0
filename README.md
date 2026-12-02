@@ -8,7 +8,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.30%2B-FF4B4B.svg)](https://streamlit.io/)
 [![Pinecone](https://img.shields.io/badge/Pinecone-Serverless%20Vector%20DB-green.svg)](https://www.pinecone.io/)
-[![Tests](https://img.shields.io/badge/Tests-144%20Passed%20(100%25)-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-150%20Passed%20(100%25)-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -52,7 +52,7 @@ TYRION-2.0 serves as a local decision-support and knowledge-retrieval assistant 
 
 - **Multi-Format & Multimodal Ingestion:** Extracts text from `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, and `.tif` files with clean structure preservation (e.g., Excel sheets converted to Markdown tables with retained column headers and cell coordinates).
 - **Multimodal Image Understanding & OCR:** Direct ingestion of engineering diagrams, equipment nameplates, technical photos, and charts. Employs security preprocessors (magic byte header validation, decompression bomb safeguards, proportional aspect-ratio downscaling) and structured Pydantic schema contracts.
-- **Scanned PDF & Embedded Image Extraction:** Automatically detects scanned pages with little to no extractable text, routing them to vision/OCR processing. Ingests embedded diagrams from DOCX, preserves slide numbers in PPTX, and captures worksheet names and cell anchor coordinates in XLSX.
+- **Scanned, Vector-Outlined PDF & Embedded Image Extraction:** Automatically detects scanned, image-only, or vector-outlined PDF pages (with zero extractable fonts or raster XObjects), extracts embedded images or renders the full page via PDFium (`pypdfium2`), and processes them through Gemini Vision or local Tesseract OCR. Also ingests embedded diagrams from DOCX, preserves slide numbers in PPTX, and captures worksheet names and cell anchor coordinates in XLSX.
 - **Multi-Granularity Text Chunking:** Configurable character-bounded splitting (`small` = 500 chars, `medium` = 1000 chars, `large` = 1500 chars) assigning canonical, deterministic IDs (`{file_name}_{strategy}_{index}`) and preserving full multimodal provenance.
 - **Google Gemini Embeddings:** Uses `models/gemini-embedding-001` (3072 dimensions) with verified local dimension caching, eliminating redundant network probe requests during server initialization.
 - **Pinecone Dense Retrieval:** Cloud-managed serverless vector indexing with metadata filtering (`file_name`, `document_id`) and cosine distance metrics.
@@ -64,7 +64,7 @@ TYRION-2.0 serves as a local decision-support and knowledge-retrieval assistant 
 - **Seamless Chat-Bar Upload, Drag-and-Drop & `Ctrl+V` Image Paste:** Click the **`+`** icon inside the chat input bar, drag and drop **any** file onto the chat bar or single auto-indexing sidebar uploader (unsupported extensions or empty files are detected and flagged before calling the backend), or copy an image/screenshot (`Win+Shift+S` / **Copy Image**) and press **`Ctrl+V`** directly inside the text box—generic clipboard names are timestamp-renamed, auto-indexed into your session workspace, and answered immediately if you include a prompt.
 - **Locked Chat Input Bar & Clean Sidebar:** The chat input box stays pinned at the bottom of the viewport while scrolling conversation history or sending queries, and the left sidebar consolidates upload into a single auto-indexing dropzone alongside persistent active chunking configuration (`strategy`, `chunk_size`, `chunk_overlap`) and per-document metadata cards.
 - **Per-Session Isolation, Audit Telemetry & Security Hardening:** Automatically isolates every visitor's uploads, BM25 index, and Pinecone vectors by cryptographic `session_id` + SHA-256-hashed `session_token` with automatic TTL expiration (`SESSION_TTL_MINUTES`), records visitor IP/device timestamps, uploaded filenames/metadata, and queries in **Supabase PostgreSQL** (cloud) or **MySQL 8.0** (local PC), and hardens endpoints with optional `BACKEND_API_KEY` verification, sliding-window rate limiting, path-traversal/upload-size checks, XSS-escaped source cards, and security HTTP headers.
-- **Live Evaluation Dashboard:** Interactive Streamlit dashboard visualizing empirical benchmark metrics, threshold calibration curves, chunk size sensitivity, latency breakdowns, and qualitative answer reviews.
+- **Live Unified Evaluation Dashboard:** Interactive Streamlit evaluation tab visualizing the freshly executed IR calibration, Dev/Test retrieval metrics, chunk sensitivity, latency breakdown, full 36-check V2 feature suite (PDFium/NIM-VL failover, query understanding, tone intelligence, security guardrails, UI contracts), audited qualitative pilot answers & citations, and downloadable [RAG_EVALUATION_REPORT.md](RAG_EVALUATION_REPORT.md).
 
 ---
 
@@ -149,11 +149,11 @@ flowchart TD
 | **Sparse Retrieval** | **Okapi BM25** | Custom Python BM25 implementation running on CPU with sub-millisecond retrieval (0.08 ms) and JSON persistence. |
 | **Embedding Model** | **Google Gemini** | `models/gemini-embedding-001` (3072 dimensions) accessed via Google AI Studio API. |
 | **LLM Inference** | **NVIDIA NIM** / **OpenRouter** | Cloud inference using Nemotron / Llama-3.3 models via OpenAI-compatible endpoints; avoids requiring local GPU hardware. |
-| **Vision & OCR** | **Google Gemini Vision** / **Tesseract** | `gemini-3.5-flash-lite` (free tier) structured schema extraction with local fallback via `pytesseract`, Pillow preprocessing, and centralized quota management. |
-| **Document Parsers** | `pypdf`, `python-docx`, `python-pptx`, `pandas`, `openpyxl`, `tabulate`, `Pillow`, `pytesseract` | Format-specific local extraction and Google Gemini Multimodal Vision for scanned documents, technical images, and embedded diagrams. |
+| **Vision & OCR** | **Gemini Vision / NIM VL / Tesseract** | `gemini-3.5-flash-lite` structured schema extraction with automatic **NVIDIA NIM Vision-Language (`-vl-`)** failover on `RECITATION`/rate-limit blocks, local fallback via `pytesseract`, Pillow preprocessing, and centralized quota management. |
+| **Document Parsers** | `pypdf`, `pypdfium2`, `python-docx`, `python-pptx`, `pandas`, `openpyxl`, `tabulate`, `Pillow`, `pytesseract` | Format-specific local extraction, full-page PDFium rendering for vector-outlined/image PDFs, and Gemini Vision / Tesseract OCR for scanned pages, technical images, and embedded diagrams. |
 | **Quota & Cache Engine** | Two-Tier Persistent Disk & Memory Cache | SHA-256 byte caching for vision findings & text embeddings; daily call ceilings, per-upload limits, and exponential jitter backoff on 429 errors. |
 | **Session Isolation & Audit DB** | **SQLAlchemy** (**Supabase Postgres** / **MySQL 8.0** / SQLite) | Isolates per-browser storage/BM25/Pinecone via `session_id` + `session_token` with TTL auto-cleanup while logging session IP/visit times, document metadata, and query audit trails. |
-| **Test Suite** | Python **`unittest`** | 144 unit, integration, multimodal vision, quota protection, query understanding, conversational tone, security/isolation, and frontend tests achieving 100% pass rate. |
+| **Test Suite** | Python **`unittest`** | 150 unit, integration, multimodal vision, quota protection, query understanding, conversational tone, security/isolation, evaluation suite, and frontend tests achieving 100% pass rate. |
 
 ---
 
@@ -326,7 +326,7 @@ In a separate terminal window:
 - Web UI will launch at: `http://localhost:8501`
 
 ### Step 7: Run the Automated Test Suite
-Execute all 144 tests to verify full pipeline, isolation, security, and frontend UX integrity:
+Execute all 150 tests to verify full pipeline, isolation, security, evaluation suite, and frontend UX integrity:
 ```powershell
 python -m unittest discover -s tests -v
 ```

@@ -537,6 +537,41 @@ class TestFrontendCloudBackendConfig(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", sidebar_html)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;.pdf", sidebar_html)
 
+    def test_evaluation_dashboard_renders_v2_suite_pilot_and_report(self):
+        """Verify Evaluation Tab dynamically renders V2 suite, full pilot citations/answers, and MD report without errors."""
+        def mock_get(url, *args, **kwargs):
+            m = MagicMock()
+            m.status_code = 200
+            if "documents" in url:
+                m.json.return_value = {"documents": [], "document_details": [], "chunking": {"strategy": "medium", "chunk_size": 1000, "chunk_overlap": 200}}
+            elif "vision/budget" in url:
+                m.json.return_value = {"calls_today": 1, "daily_budget": 50, "remaining_budget": 49, "cached_hits": 2, "images_processed": 2, "local_ocr_calls": 0}
+            return m
+
+        def mock_post(url, *args, **kwargs):
+            m = MagicMock()
+            m.status_code = 200
+            m.json.return_value = {"session_id": "eval-tab-sess", "session_token": "eval-tab-tok", "ttl_minutes": 120}
+            return m
+
+        with patch("requests.get", side_effect=mock_get), \
+             patch("requests.post", side_effect=mock_post):
+            at = AppTest.from_file(APP_PATH).run()
+
+        self.assertEqual(at.error, [], f"Evaluation tab errors found: {[e.value for e in at.error]}")
+        self.assertEqual(len(at.exception), 0, f"Evaluation tab exceptions: {[e.value for e in at.exception]}")
+
+        # Verify dynamic V2 Feature Suite KPI and generated pilot fields appear
+        metric_labels = [m.label for m in at.metric]
+        self.assertIn("Evaluation Scope", metric_labels)
+        self.assertIn("Optimal Cutoff (τ*)", metric_labels)
+        self.assertIn("V2 Feature Suite", metric_labels)
+
+        all_markdown = "\n".join(m.value for m in at.markdown)
+        self.assertIn("Model Generated Answer", all_markdown)
+        self.assertIn("Source Citations", all_markdown)
+        self.assertIn("Unified Benchmark & V2 Evaluation Report", all_markdown)
+
 
 if __name__ == "__main__":
     unittest.main()

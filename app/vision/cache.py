@@ -111,7 +111,11 @@ class ImageVisionCache:
         image_hash = self.compute_sha256(raw_bytes)
         cache_key = self._build_key(image_hash, model_name, prompt_version)
 
-        meta = result.metadata.copy() if result.metadata else {}
+        meta = {
+            k: v
+            for k, v in (result.metadata or {}).items()
+            if not isinstance(v, (bytes, bytearray))
+        }
         meta["image_sha256"] = image_hash
         persisted_result = result.model_copy(update={"metadata": meta})
 

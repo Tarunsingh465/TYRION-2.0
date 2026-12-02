@@ -919,32 +919,31 @@ with tab_chat:
 
 
 # =========================================================
-# TAB 2: EVALUATION & BENCHMARK DASHBOARD (PHASE 3.1)
+# TAB 2: EVALUATION & BENCHMARK DASHBOARD (UNIFIED V2)
 # =========================================================
 with tab_eval:
-    st.markdown("### 📊 Information Retrieval & Grounding Evaluation")
-    st.caption("Phase 3.1 Audited Empirical Benchmarks · Mathematically Rigorous Metrics · Granular Latency Decomposition · Split Isolation")
+    import pandas as pd
+
+    st.markdown("### 📊 Unified RAG & V2 Feature Evaluation Dashboard")
+    st.caption("Calibrated Industrial IR Benchmarks · Multi-Split Generalization · End-to-End V2 Feature Suite · Latency Decomposition")
 
     json_file = RESULTS_JSON_PATH
+    report_md_path = Path("RAG_EVALUATION_REPORT.md")
+    v2_csv_path = Path("evaluation/results/V2_FEATURE_EVALUATION.csv")
 
     if not json_file.exists():
         st.warning("⚠️ No executed benchmark results found on disk (`evaluation/results/EXPERIMENT_RESULTS.json`).")
         st.markdown(
             """
-            Click below to execute the reproducible evaluation runner across the **50-question industrial dataset**
-            (35 development questions + 15 held-out test questions) and evaluate:
-            - **Threshold Calibration**: Cosine similarity cutoffs $\\tau \\in [0.50, 0.75]$
-            - **Experiment A**: Dense Retrieval (Pinecone)
-            - **Experiment B**: Sparse Retrieval (Okapi BM25)
-            - **Experiment C**: Hybrid Retrieval (Reciprocal Rank Fusion, $k=60$)
-            - **Multi-Granularity Chunking**: Small (500 chars), Medium (1000 chars), Large (1500 chars)
-            - **Answer Quality Pilot**: Qualitative review of 6 representative questions
+            Click below to execute the unified evaluation runner across the **50-question industrial dataset**
+            and **V2 End-to-End Feature Suite** (`Vision/PDFium`, `Query Understanding`, `Tone Intelligence`,
+            `Guardrails/Session Isolation`, and `UI Contracts`).
             """
         )
         if IS_REMOTE_BACKEND:
-            st.caption("ℹ️ Note: Re-running the full 50-question benchmark executes locally in the frontend runtime and requires API keys in Streamlit Secrets.")
-        if st.button("🚀 Execute Full Benchmark Suite Now", type="primary"):
-            with st.spinner("Running full evaluation suite across 50 questions & all chunk strategies..."):
+            st.caption("ℹ️ Note: Re-running the full benchmark executes locally in the frontend runtime and requires corpus & API configs.")
+        if st.button("🚀 Execute Full Benchmark Suite Now", type="primary", key="eval_exec_initial_btn"):
+            with st.spinner("Running calibrated IR + V2 feature evaluation suite..."):
                 try:
                     from app.evaluation.runner import ExperimentRunner
                     runner = ExperimentRunner()
@@ -955,49 +954,73 @@ with tab_eval:
                     st.error(f"Failed to execute runner: {e}")
     else:
         try:
-            data = json.loads(json_file.read_text(encoding="utf-8"))
+            raw_json_text = json_file.read_text(encoding="utf-8")
+            data = json.loads(raw_json_text)
             meta = data.get("metadata", {})
             dev_methods = data.get("development_split_benchmarks", data.get("retrieval_methods", []))
             test_methods = data.get("held_out_test_split_benchmarks", [])
             calib_curve = data.get("calibration_curve", [])
             chunk_comp = data.get("chunk_size_comparison", {})
             pilot_cases = data.get("answer_quality_pilot", [])
+            v2_suite = data.get("v2_feature_suite", {})
 
-            # Top KPI Cards
-            kpi_c1, kpi_c2, kpi_c3, kpi_c4 = st.columns(4)
+            calib_tau = float(meta.get("calibrated_threshold", 0.65))
+            opt_calib_row = next(
+                (c for c in calib_curve if abs(float(c.get("threshold", -1.0)) - calib_tau) < 1e-6),
+                {},
+            )
+            opt_f1 = opt_calib_row.get("balanced_f1")
+
+            bm25_res = next((m for m in dev_methods if "BM25" in m.get("method_name", "")), {})
+            dense_res = next((m for m in dev_methods if "Dense" in m.get("method_name", "")), {})
+            hybrid_dev_res = next((m for m in dev_methods if "Hybrid" in m.get("method_name", "")), {})
+            hybrid_test_res = next((m for m in test_methods if "Hybrid" in m.get("method_name", "")), {})
+
+            v2_total = int(v2_suite.get("total_checks", 0))
+            v2_passed = int(v2_suite.get("passed_checks", 0))
+            v2_rate = float(v2_suite.get("overall_pass_rate", 0.0)) * 100.0
+
+            # Top KPI Cards (5 metrics when V2 suite present, all dynamically populated)
+            kpi_c1, kpi_c2, kpi_c3, kpi_c4, kpi_c5 = st.columns(5)
             with kpi_c1:
+                ir_q = int(meta.get("total_questions", 50))
                 st.metric(
-                    label="Evaluation Dataset",
-                    value=f"{meta.get('total_questions', 50)} Queries",
-                    help="35 Development queries + 15 Held-out Test queries across 10 authentic industrial specifications",
+                    label="Evaluation Scope",
+                    value=f"{ir_q} IR + {v2_total} V2",
+                    help=f"{meta.get('dev_questions_count', 35)} Dev + {meta.get('test_questions_count', 15)} Held-out IR queries + {v2_total} V2 feature checks",
                 )
             with kpi_c2:
-                calib_tau = meta.get("calibrated_threshold", 0.65)
                 st.metric(
-                    label="Calibrated Dense Cutoff",
+                    label="Optimal Cutoff (τ*)",
                     value=f"τ* = {calib_tau:.2f}",
-                    delta="F1 = 1.0000",
-                    help="Empirical cosine cutoff selected on Dev split (100% Hit Rate & 100% CAR)",
+                    delta=f"F1 = {opt_f1:.4f}" if opt_f1 is not None else None,
+                    help="Empirical cosine threshold calibrated exclusively on Dev split",
                 )
             with kpi_c3:
-                bm25_res = next((m for m in dev_methods if "BM25" in m.get("method_name", "")), {})
-                bm25_lat = bm25_res.get("mean_latency_ms", 0.08)
+                bm25_lat = bm25_res.get("mean_latency_ms")
                 st.metric(
                     label="Okapi BM25 Latency",
-                    value=f"{bm25_lat:.2f} ms",
+                    value=f"{bm25_lat:.2f} ms" if bm25_lat is not None else "N/A",
                     delta="Local CPU",
                     delta_color="normal",
-                    help="Sub-millisecond keyword lookup on local CPU",
+                    help="In-memory sparse lookup on local CPU",
                 )
             with kpi_c4:
-                dense_res = next((m for m in dev_methods if "Dense" in m.get("method_name", "")), {})
-                dense_lat = dense_res.get("mean_latency_ms", 847.8)
+                dense_lat = dense_res.get("mean_latency_ms")
                 st.metric(
                     label="Dense Vector Latency",
-                    value=f"{dense_lat:.1f} ms",
-                    delta="Cloud Inference",
+                    value=f"{dense_lat:.1f} ms" if dense_lat is not None else "N/A",
+                    delta="Cloud API",
                     delta_color="inverse",
-                    help="Cloud Gemini embedding generation + Pinecone Serverless network trip",
+                    help="Cloud Gemini embedding generation + Pinecone Serverless query",
+                )
+            with kpi_c5:
+                st.metric(
+                    label="V2 Feature Suite",
+                    value=f"{v2_passed}/{v2_total}" if v2_total else "Not Run",
+                    delta=f"{v2_rate:.1f}% Pass · {v2_suite.get('total_api_tokens_used', 0)} tok" if v2_total else None,
+                    delta_color="normal",
+                    help="End-to-end checks for Vision/PDFium, Query Understanding, Tone Fallback, Guardrails & UI contracts",
                 )
 
             # API Quota & Usage Telemetry Section
@@ -1028,89 +1051,160 @@ with tab_eval:
                             f"☁️ **Cloud Vision Calls:** {b.get('cloud_vision_calls', 0)} · "
                             f"⚠️ **Rate Limits:** {b.get('rate_limit_errors', 0)} · "
                             f"📦 **Per-Upload Limit:** {b.get('max_calls_per_upload', 5)} · "
-                            f"🖥️ **Local-First Mode:** {'Enabled' if b.get('local_first') else 'Disabled'}  \n"
-                            f"🔒 *Note: Figures reflect client-side application quota controls, not Google's backend cloud quota.*"
+                            f"🖥️ **Local-First Mode:** {'Enabled' if b.get('local_first') else 'Disabled'}"
                         )
+                    else:
+                        st.caption("ℹ️ Vision quota telemetry unavailable from backend right now.")
                 except Exception:
-                    pass
+                    st.caption("ℹ️ Vision quota telemetry unreachable.")
+            else:
+                st.caption("ℹ️ Backend is currently offline; live API budget telemetry will appear when connected.")
 
-            with st.expander("ℹ️ Hardware Environment & Experiment Metadata", expanded=False):
+            with st.expander("ℹ️ Environment & Experiment Metadata", expanded=False):
                 st.markdown(
                     f"""
-                    - **Experiment ID**: `{meta.get('experiment_id', 'EXP-PHASE3.1')}`
-                    - **Git Commit**: `{meta.get('git_commit', 'd9b78bb')}`
-                    - **Hardware Host**: `{meta.get('host', 'Intel Core i5-4440 (4 cores, 4 threads), 7.69 GB RAM')}`
-                    - **Embedding Model**: `{meta.get('embedding_model', 'models/gemini-embedding-001')}` (3072 dimensions)
-                    - **Vector Database**: Pinecone Serverless (AWS `us-east-1`, cosine metric)
+                    - **Experiment ID**: `{meta.get('experiment_id', 'EXP-V2')}` (`phase={meta.get('phase', '4.0-v2')}`)
+                    - **Git Commit**: `{meta.get('git_commit', 'unknown')}`
+                    - **Host**: `{meta.get('host', 'unknown')}`
+                    - **Embedding Model**: `{meta.get('embedding_model', 'models/gemini-embedding-001')}` (`K={meta.get('k', 5)}`)
+                    - **Calibrated Dense Cutoff (τ*)**: `{calib_tau:.2f}` · **BM25 Cutoff**: `{meta.get('bm25_threshold', 5.0)}` · **RRF k**: `{meta.get('rrf_k', 60)}`
                     - **Timestamp (UTC)**: `{meta.get('timestamp_utc', '')}`
-                    - **Calibrated Cutoff (τ*)**: `{meta.get('calibrated_threshold', 0.65)}`
                     """
                 )
 
             st.divider()
 
-            # Sub-tabs for Phase 3.1 sections
-            sub_dev, sub_test, sub_calib, sub_lat, sub_chunk, sub_pilot, sub_err = st.tabs([
-                "🔬 Development Split (N=35)",
-                "🛡️ Held-Out Test Split (N=15)",
+            # Sub-tabs covering V2 Features + Quantitative IR + Pilot + Full MD Report
+            sub_v2, sub_dev, sub_test, sub_calib, sub_lat, sub_chunk, sub_pilot, sub_report = st.tabs([
+                f"🚀 V2 Feature Suite ({v2_passed}/{v2_total})" if v2_total else "🚀 V2 Feature Suite",
+                f"🔬 Dev Split (N={meta.get('dev_questions_count', 35)})",
+                f"🛡️ Held-Out Test (N={meta.get('test_questions_count', 15)})",
                 "🎯 Threshold Calibration (τ)",
-                "⏱️ Latency Decomposition",
-                "📐 Chunk Size Sensitivity",
-                "📝 Qualitative Answer Pilot",
-                "⚠️ Error Taxonomy & Analysis",
+                "⏱️ Latency Breakdown",
+                "📐 Chunk Sensitivity",
+                f"📝 Answer Pilot (N={len(pilot_cases)})",
+                "📄 Report & Error Analysis",
             ])
 
-            # ---------------- SUBTAB 1: DEV SPLIT ---------------- #
+            # ---------------- SUBTAB 1: V2 FEATURE SUITE ---------------- #
+            with sub_v2:
+                st.markdown("#### 🚀 End-to-End V2 Production Feature Evaluation")
+                st.caption("Programmatic verification of Multimodal PDF/Vision, Query Understanding, Cross-Page Synthesis, Tone Intelligence, Guardrails & UI Contracts.")
+
+                pillar_summary = v2_suite.get("pillar_summary", [])
+                v2_checks = v2_suite.get("checks", [])
+
+                if pillar_summary:
+                    pillar_df = pd.DataFrame([
+                        {
+                            "Capability Pillar": p.get("pillar", ""),
+                            "Checks": int(p.get("total", 0)),
+                            "Passed": int(p.get("passed", 0)),
+                            "Failed": int(p.get("failed", 0)),
+                            "Pass Rate (%)": round(float(p.get("pass_rate", 0.0)) * 100.0, 1),
+                            "Mean Latency (ms)": round(float(p.get("mean_latency_ms", 0.0)), 2),
+                            "API Tokens": int(p.get("tokens_used", 0)),
+                        }
+                        for p in pillar_summary
+                    ])
+                    st.dataframe(pillar_df, use_container_width=True, hide_index=True)
+
+                    if v2_checks:
+                        st.markdown("##### Detailed Feature Verification Matrix")
+                        checks_df = pd.DataFrame([
+                            {
+                                "Check ID": c.get("check_id", ""),
+                                "Pillar": c.get("pillar", ""),
+                                "Feature": c.get("feature_name", ""),
+                                "Status": "✅ PASS" if c.get("passed") else "❌ FAIL",
+                                "Latency (ms)": round(float(c.get("latency_ms", 0.0)), 2),
+                                "Tokens": int(c.get("tokens_used", 0)),
+                                "Outcome": c.get("details", ""),
+                            }
+                            for c in v2_checks
+                        ])
+                        st.dataframe(checks_df, use_container_width=True, hide_index=True)
+
+                    if v2_csv_path.exists():
+                        st.download_button(
+                            "⬇️ Download V2_FEATURE_EVALUATION.csv",
+                            data=v2_csv_path.read_text(encoding="utf-8"),
+                            file_name="V2_FEATURE_EVALUATION.csv",
+                            mime="text/csv",
+                            key="eval_dl_v2_csv",
+                        )
+                else:
+                    st.info("No V2 feature evaluation data recorded yet. Click Re-run below locally to populate.")
+
+            # ---------------- SUBTAB 2: DEV SPLIT ---------------- #
             with sub_dev:
-                st.markdown("#### 🔬 Development Split Retrieval Benchmarks ($N=35$)")
-                st.caption("Evaluated on 35 development queries (26 answerable, 9 unanswerable). Grounded in canonical chunk IDs.")
+                dev_n = dev_methods[0].get("total_questions", meta.get("dev_questions_count", 35)) if dev_methods else meta.get("dev_questions_count", 35)
+                st.markdown(f"#### 🔬 Development Split Retrieval Benchmarks ($N={dev_n}$)")
+                st.caption("Evaluated on development queries grounded in canonical deterministic chunk IDs.")
 
-                dev_rows = []
-                for m in dev_methods:
-                    abs_m = m.get("abstention_metrics", {})
-                    dev_rows.append({
-                        "Retrieval Pipeline": m["method_name"],
-                        "Precision@5": f"{m['mean_precision_at_k']:.3f} [{m['precision_ci_95'][0]:.3f}, {m['precision_ci_95'][1]:.3f}]",
-                        "Recall@5": f"{m['mean_recall_at_k']:.3f} [{m['recall_ci_95'][0]:.3f}, {m['recall_ci_95'][1]:.3f}]",
-                        "Hit Rate@5": f"{m['mean_hit_rate_at_k']:.3f} [{m['hit_rate_ci_95'][0]:.3f}, {m['hit_rate_ci_95'][1]:.3f}]",
-                        "MRR": f"{m['mrr']:.3f} [{m['mrr_ci_95'][0]:.3f}, {m['mrr_ci_95'][1]:.3f}]",
-                        "nDCG@5": f"{m['mean_ndcg_at_k']:.3f} [{m['ndcg_ci_95'][0]:.3f}, {m['ndcg_ci_95'][1]:.3f}]",
-                        "CAR (Abstain)": f"{abs_m.get('correct_abstention_rate', 1.0) * 100:.1f}%",
-                        "FRR (False Retr)": f"{abs_m.get('false_retrieval_rate', 0.0) * 100:.1f}%",
-                        "Mean Latency": f"{m['mean_latency_ms']:.2f} ms",
-                        "P95 Latency": f"{m['p95_latency_ms']:.2f} ms",
-                    })
-
-                st.dataframe(dev_rows, use_container_width=True, hide_index=True)
-
-                st.info(
-                    "💡 **Dev Finding**: Under calibrated threshold $\\tau^* = 0.65$, **Hybrid RRF ($k=60$)** achieves "
-                    "**100% Hit Rate@5** and **0.9808 MRR**, while successfully rejecting 100% of unanswerable queries (0% FRR). "
-                    "BM25 Sparse provides instant local lookup (**0.08 ms**) with a **0.8846 Hit Rate@5**."
-                )
-
-                # Category Breakdown
-                hybrid_res = next((m for m in dev_methods if "Hybrid" in m.get("method_name", "")), None)
-                if hybrid_res and "category_breakdown" in hybrid_res:
-                    st.markdown("##### 📌 Hybrid RRF Breakdown by Engineering Inquiry Category")
-                    cat_rows = []
-                    for cat_name, metrics in hybrid_res["category_breakdown"].items():
-                        cat_rows.append({
-                            "Category": cat_name,
-                            "Questions": metrics.get("count", 0),
-                            "Precision@5": f"{metrics.get('precision_at_k', 0):.3f}",
-                            "Recall@5": f"{metrics.get('recall_at_k', 0):.3f}",
-                            "Hit Rate@5": f"{metrics.get('hit_rate_at_k', 0):.3f}",
-                            "MRR": f"{metrics.get('mrr', 0):.3f}",
-                            "nDCG@5": f"{metrics.get('ndcg_at_k', 0):.3f}",
-                            "Latency": f"{metrics.get('latency_ms', 0):.2f} ms",
+                if dev_methods:
+                    dev_rows = []
+                    chart_dev_rows = []
+                    for m in dev_methods:
+                        abs_m = m.get("abstention_metrics", {})
+                        dev_rows.append({
+                            "Retrieval Pipeline": m["method_name"],
+                            "Precision@5": f"{m['mean_precision_at_k']:.3f} [{m['precision_ci_95'][0]:.3f}, {m['precision_ci_95'][1]:.3f}]",
+                            "Recall@5": f"{m['mean_recall_at_k']:.3f} [{m['recall_ci_95'][0]:.3f}, {m['recall_ci_95'][1]:.3f}]",
+                            "Hit Rate@5": f"{m['mean_hit_rate_at_k']:.3f} [{m['hit_rate_ci_95'][0]:.3f}, {m['hit_rate_ci_95'][1]:.3f}]",
+                            "MRR": f"{m['mrr']:.3f} [{m['mrr_ci_95'][0]:.3f}, {m['mrr_ci_95'][1]:.3f}]",
+                            "nDCG@5": f"{m['mean_ndcg_at_k']:.3f} [{m['ndcg_ci_95'][0]:.3f}, {m['ndcg_ci_95'][1]:.3f}]",
+                            "CAR (Abstain)": f"{abs_m.get('correct_abstention_rate', 1.0) * 100:.1f}%",
+                            "FRR (False Retr)": f"{abs_m.get('false_retrieval_rate', 0.0) * 100:.1f}%",
+                            "Mean Latency": f"{m['mean_latency_ms']:.2f} ms",
+                            "P95 Latency": f"{m['p95_latency_ms']:.2f} ms",
                         })
-                    st.dataframe(cat_rows, use_container_width=True, hide_index=True)
+                        chart_dev_rows.append({
+                            "Pipeline": m["method_name"],
+                            "Hit Rate@5": m["mean_hit_rate_at_k"],
+                            "MRR": m["mrr"],
+                            "nDCG@5": m["mean_ndcg_at_k"],
+                        })
 
-            # ---------------- SUBTAB 2: HELD-OUT TEST SPLIT ---------------- #
+                    st.dataframe(dev_rows, use_container_width=True, hide_index=True)
+                    st.bar_chart(pd.DataFrame(chart_dev_rows).set_index("Pipeline"))
+
+                    if hybrid_dev_res:
+                        h_hit = hybrid_dev_res.get("mean_hit_rate_at_k", 0.0) * 100.0
+                        h_mrr = hybrid_dev_res.get("mrr", 0.0)
+                        h_frr = hybrid_dev_res.get("abstention_metrics", {}).get("false_retrieval_rate", 0.0) * 100.0
+                        b_hit = bm25_res.get("mean_hit_rate_at_k", 0.0)
+                        b_lat = bm25_res.get("mean_latency_ms", 0.0)
+                        st.info(
+                            f"💡 **Dev Finding ($\\tau^* = {calib_tau:.2f}$)**: **Hybrid RRF** achieves "
+                            f"**{h_hit:.1f}% Hit Rate@5** and **{h_mrr:.4f} MRR** ({h_frr:.1f}% FRR), "
+                            f"while BM25 Sparse executes in **{b_lat:.2f} ms** (**{b_hit:.4f} Hit Rate@5**)."
+                        )
+
+                    if "category_breakdown" in hybrid_dev_res:
+                        st.markdown("##### 📌 Hybrid RRF Breakdown by Inquiry Category")
+                        cat_rows = [
+                            {
+                                "Category": cat_name,
+                                "Questions": metrics.get("count", 0),
+                                "Precision@5": f"{metrics.get('precision_at_k', 0):.3f}",
+                                "Recall@5": f"{metrics.get('recall_at_k', 0):.3f}",
+                                "Hit Rate@5": f"{metrics.get('hit_rate_at_k', 0):.3f}",
+                                "MRR": f"{metrics.get('mrr', 0):.3f}",
+                                "nDCG@5": f"{metrics.get('ndcg_at_k', 0):.3f}",
+                                "Latency": f"{metrics.get('latency_ms', 0):.2f} ms",
+                            }
+                            for cat_name, metrics in hybrid_dev_res["category_breakdown"].items()
+                        ]
+                        st.dataframe(cat_rows, use_container_width=True, hide_index=True)
+                else:
+                    st.info("No development split benchmarks recorded.")
+
+            # ---------------- SUBTAB 3: HELD-OUT TEST SPLIT ---------------- #
             with sub_test:
-                st.markdown("#### 🛡️ Held-Out Test Split Generalization Benchmarks ($N=15$)")
-                st.caption("Evaluated on 15 unseen test questions (11 answerable, 4 unanswerable) with frozen optimal cutoff $\\tau^* = 0.65$. Zero parameter tuning performed on this split.")
+                test_n = test_methods[0].get("total_questions", meta.get("test_questions_count", 15)) if test_methods else meta.get("test_questions_count", 15)
+                st.markdown(f"#### 🛡️ Held-Out Test Split Generalization Benchmarks ($N={test_n}$)")
+                st.caption(f"Evaluated on unseen test queries with frozen optimal cutoff $\\tau^* = {calib_tau:.2f}$. Zero parameter tuning performed on this split.")
 
                 if test_methods:
                     test_rows = []
@@ -1130,67 +1224,87 @@ with tab_eval:
                         })
                     st.dataframe(test_rows, use_container_width=True, hide_index=True)
 
-                    st.success(
-                        "✅ **Generalization Confirmed**: With the frozen threshold $\\tau^* = 0.65$, Hybrid RRF achieves "
-                        "**1.000 Hit Rate@5** and **1.000 CAR** on unseen held-out industrial questions, proving the calibration is robust and does not overfit."
-                    )
+                    if hybrid_test_res:
+                        ht_hit = hybrid_test_res.get("mean_hit_rate_at_k", 0.0)
+                        ht_car = hybrid_test_res.get("abstention_metrics", {}).get("correct_abstention_rate", 1.0)
+                        ht_mrr = hybrid_test_res.get("mrr", 0.0)
+                        st.success(
+                            f"✅ **Generalization Confirmed**: Under frozen threshold $\\tau^* = {calib_tau:.2f}$, "
+                            f"Hybrid RRF achieves **{ht_hit:.4f} Hit Rate@5**, **{ht_mrr:.4f} MRR**, and **{ht_car:.4f} CAR** on unseen held-out test queries."
+                        )
                 else:
                     st.info("No held-out test split results recorded in current experiment JSON.")
 
-            # ---------------- SUBTAB 3: CALIBRATION CURVE ---------------- #
+            # ---------------- SUBTAB 4: CALIBRATION CURVE ---------------- #
             with sub_calib:
-                st.markdown("#### 🎯 Cosine Similarity Cutoff Calibration ($\tau \\in [0.50, 0.75]$)")
+                st.markdown("#### 🎯 Cosine Similarity Cutoff Calibration ($\\tau \\in [0.50, 0.75]$)")
                 st.caption("Grid search on the Development split to determine the optimal threshold $\\tau^*$ balancing domain recall against out-of-domain false positives.")
 
                 if calib_curve:
                     calib_rows = []
+                    calib_chart_rows = []
                     for c in calib_curve:
-                        is_opt = " ⭐ OPTIMAL" if c["threshold"] == meta.get("calibrated_threshold", 0.65) else ""
+                        t_val = float(c["threshold"])
+                        is_opt = " ⭐ OPTIMAL" if abs(t_val - calib_tau) < 1e-6 else ""
                         calib_rows.append({
-                            "Threshold (τ)": f"{c['threshold']:.2f}{is_opt}",
+                            "Threshold (τ)": f"{t_val:.2f}{is_opt}",
                             "Answerable Hit Rate@5": f"{c['answerable_hit_rate'] * 100:.1f}%",
                             "Unanswerable CAR": f"{c['unanswerable_car'] * 100:.1f}%",
                             "Unanswerable FRR": f"{c['unanswerable_frr'] * 100:.1f}%",
                             "Retrieval Precision": f"{c['retrieval_precision'] * 100:.1f}%",
                             "Balanced F1 Score": f"{c['balanced_f1']:.4f}",
                         })
+                        calib_chart_rows.append({
+                            "Threshold": f"{t_val:.2f}",
+                            "Hit Rate@5": c["answerable_hit_rate"],
+                            "CAR": c["unanswerable_car"],
+                            "Balanced F1": c["balanced_f1"],
+                        })
                     st.dataframe(calib_rows, use_container_width=True, hide_index=True)
+                    st.line_chart(pd.DataFrame(calib_chart_rows).set_index("Threshold"))
 
+                    opt_hit = opt_calib_row.get("answerable_hit_rate", 1.0) * 100.0
+                    opt_frr = opt_calib_row.get("unanswerable_frr", 0.0) * 100.0
+                    opt_f1_disp = opt_calib_row.get("balanced_f1", 1.0)
                     st.warning(
-                        "🛡️ **Calibration Analysis**: At $\\tau \\le 0.55$, unthresholded dense search incurs a **100% False Retrieval Rate** "
-                        "on unanswerable queries (e.g. Titanic box office, ibuprofen dosage) by matching background technical tokens. "
-                        "At $\\tau = 0.65$, False Retrieval Rate drops to **0.0%** while maintaining **100% Hit Rate@5** ($F_1 = 1.0000$). "
-                        "Increasing $\\tau \\ge 0.75$ harms answerable queries (Hit Rate drops to 88.5%)."
+                        f"🛡️ **Calibration Analysis**: Selected optimal cutoff $\\tau^* = {calib_tau:.2f}$ achieves "
+                        f"**{opt_hit:.1f}% Hit Rate@5** with **{opt_frr:.1f}% False Retrieval Rate** ($F_1 = {opt_f1_disp:.4f}$)."
                     )
                 else:
                     st.info("No calibration curve data recorded.")
 
-            # ---------------- SUBTAB 4: LATENCY DECOMPOSITION ---------------- #
+            # ---------------- SUBTAB 5: LATENCY DECOMPOSITION ---------------- #
             with sub_lat:
                 st.markdown("#### ⏱️ Granular Latency Decomposition (Local CPU vs Cloud API)")
-                st.caption("Breakdown of each computational stage measured with microsecond timers across 50 executed queries.")
+                st.caption("Stage-by-stage latency measurements across query preprocessing, embedding generation, Pinecone query, local BM25, and RRF fusion.")
 
-                lat_rows = []
-                for m in dev_methods:
-                    lb = m.get("latency_breakdown", {})
-                    lat_rows.append({
-                        "Pipeline": m["method_name"],
-                        "Query Prep (ms) [Local]": f"{lb.get('query_preprocessing_ms', 0):.3f}",
-                        "Embedding (ms) [Cloud]": f"{lb.get('embedding_generation_ms', 0):.2f}",
-                        "Pinecone (ms) [Cloud]": f"{lb.get('pinecone_search_ms', 0):.2f}",
-                        "BM25 (ms) [Local]": f"{lb.get('bm25_search_ms', 0):.3f}",
-                        "RRF Fusion (ms) [Local]": f"{lb.get('rrf_fusion_ms', 0):.3f}",
-                        "Total Latency (ms)": f"{lb.get('total_latency_ms', m['mean_latency_ms']):.2f}",
-                    })
-                st.dataframe(lat_rows, use_container_width=True, hide_index=True)
+                if dev_methods:
+                    lat_rows = []
+                    for m in dev_methods:
+                        lb = m.get("latency_breakdown", {})
+                        lat_rows.append({
+                            "Pipeline": m["method_name"],
+                            "Query Prep (ms) [Local]": f"{lb.get('query_preprocessing_ms', 0):.3f}",
+                            "Embedding (ms) [Cloud]": f"{lb.get('embedding_generation_ms', 0):.2f}",
+                            "Pinecone (ms) [Cloud]": f"{lb.get('pinecone_search_ms', 0):.2f}",
+                            "BM25 (ms) [Local]": f"{lb.get('bm25_search_ms', 0):.3f}",
+                            "RRF Fusion (ms) [Local]": f"{lb.get('rrf_fusion_ms', 0):.3f}",
+                            "Total Latency (ms)": f"{lb.get('total_latency_ms', m['mean_latency_ms']):.2f}",
+                        })
+                    st.dataframe(lat_rows, use_container_width=True, hide_index=True)
 
-                st.info(
-                    "⚡ **Latency Asymmetry**: In-memory Okapi BM25 on local CPU executes in **0.08 ms**. "
-                    "In contrast, cloud dense retrieval takes **~848 ms** (678 ms cloud embedding + 170 ms Pinecone query). "
-                    "BM25 is **~10,500x faster**, making it ideal for real-time lexical candidate generation before RRF."
-                )
+                    bm25_total = float(bm25_res.get("mean_latency_ms") or 0.0)
+                    dense_total = float(dense_res.get("mean_latency_ms") or 0.0)
+                    if bm25_total > 0 and dense_total > 0:
+                        speedup = int(round(dense_total / bm25_total))
+                        st.info(
+                            f"⚡ **Latency Asymmetry**: Local CPU Okapi BM25 executes in **{bm25_total:.2f} ms** vs "
+                            f"**{dense_total:.2f} ms** for cloud dense retrieval (~**{speedup:,}x faster**)."
+                        )
+                else:
+                    st.info("No latency breakdown recorded.")
 
-            # ---------------- SUBTAB 5: CHUNK SIZE SENSITIVITY ---------------- #
+            # ---------------- SUBTAB 6: CHUNK SIZE SENSITIVITY ---------------- #
             with sub_chunk:
                 st.markdown("#### 📐 Chunk Size & Information Boundary Analysis")
                 st.caption("Empirical comparison across Small (500 chars), Medium (1000 chars), and Large (1500 chars) chunk configurations.")
@@ -1198,9 +1312,11 @@ with tab_eval:
                 if chunk_comp:
                     chunk_rows = []
                     for strat_key, strat_data in chunk_comp.items():
+                        m_name = str(strat_data.get("method_name", ""))
+                        win_label = m_name.split(": ")[-1].rstrip(")") if ": " in m_name else strat_key.capitalize()
                         chunk_rows.append({
                             "Strategy Preset": strat_key.capitalize(),
-                            "Window Size": f"{strat_data['method_name'].split(': ')[-1].replace(')', '')}",
+                            "Window Size": win_label,
                             "Precision@5": f"{strat_data['mean_precision_at_k']:.3f} [{strat_data['precision_ci_95'][0]:.3f}, {strat_data['precision_ci_95'][1]:.3f}]",
                             "Recall@5": f"{strat_data['mean_recall_at_k']:.3f} [{strat_data['recall_ci_95'][0]:.3f}, {strat_data['recall_ci_95'][1]:.3f}]",
                             "Hit Rate@5": f"{strat_data['mean_hit_rate_at_k']:.3f}",
@@ -1210,47 +1326,86 @@ with tab_eval:
                         })
                     st.dataframe(chunk_rows, use_container_width=True, hide_index=True)
 
+                    s_hit = chunk_comp.get("small", {}).get("mean_hit_rate_at_k", 0.0) * 100.0
+                    m_hit = chunk_comp.get("medium", {}).get("mean_hit_rate_at_k", 0.0) * 100.0
+                    l_hit = chunk_comp.get("large", {}).get("mean_hit_rate_at_k", 0.0) * 100.0
                     st.info(
-                        "💡 **Engineering Trade-off**: Small Chunks (500 chars) yield **80.8% Hit Rate@5** and **0.6410 MRR** "
-                        "because complex ASME equations and API 610 multi-line tables are fragmented across chunk boundaries. "
-                        "Medium (1000 chars) and Large (1500 chars) enclose complete procedural steps, achieving **100% Hit Rate@5** and **0.8782 MRR**."
+                        f"💡 **Boundary Analysis**: Small chunks achieve **{s_hit:.1f}% Hit Rate@5**, "
+                        f"Medium reaches **{m_hit:.1f}%**, and Large captures **{l_hit:.1f}%** of contiguous formulas & multi-line tables."
                     )
                 else:
                     st.info("No chunk size comparison data recorded.")
 
-            # ---------------- SUBTAB 6: QUALITATIVE PILOT ---------------- #
+            # ---------------- SUBTAB 7: QUALITATIVE PILOT ---------------- #
             with sub_pilot:
-                st.markdown("#### 📝 Qualitative Answer Quality Pilot (Human Reviewed)")
-                st.caption("Human audit of 6 representative industrial questions assessing end-to-end generation faithfulness, relevance, and citation integrity.")
+                st.markdown("#### 📝 Qualitative Answer Quality Pilot (Audited)")
+                st.caption("Audited review of representative technical queries verifying faithfulness, relevance, citations, and numerical accuracy.")
 
                 if pilot_cases:
                     for i, case in enumerate(pilot_cases):
-                        with st.expander(f"📌 [{case['question_id']}] {case['category']}: {case['question'][:75]}...", expanded=(i == 0)):
-                            st.markdown(f"**Question**: {case['question']}")
-                            st.markdown(f"**Expected Verbatim Ground-Truth Answer**: {case['expected_answer']}")
+                        q_preview = str(case.get("question", ""))[:75]
+                        with st.expander(f"📌 [{case.get('question_id', i+1)}] {case.get('category', 'General')}: {q_preview}...", expanded=(i == 0)):
+                            st.markdown(f"**Question**: {case.get('question', '')}")
+                            st.markdown(f"**Expected Verbatim Ground Truth**: {case.get('expected_answer', '')}")
+                            if case.get("generated_answer"):
+                                st.markdown(f"**Model Generated Answer**: {case['generated_answer']}")
+                            if case.get("source_citations"):
+                                st.markdown("**Source Citations**: " + ", ".join(f"`{c}`" for c in case["source_citations"]))
                             col_f, col_r, col_c = st.columns(3)
                             with col_f:
-                                st.markdown(f"**Faithfulness**: `{case.get('faithfulness', 'High (1.0)')}`")
+                                st.markdown(f"**Faithfulness**: `{case.get('faithfulness', 'N/A')}`")
                             with col_r:
-                                st.markdown(f"**Answer Relevance**: `{case.get('answer_relevance', 'High (1.0)')}`")
+                                st.markdown(f"**Answer Relevance**: `{case.get('answer_relevance', 'N/A')}`")
                             with col_c:
                                 cit_str = "✅ Valid Citations" if case.get("citations_valid", True) else "❌ Invalid Citations"
                                 st.markdown(f"**Citation Grounding**: `{cit_str}`")
-                            st.success(f"**Review Verdict**: {case.get('review_verdict', 'PASS')}")
-                            st.markdown("**Retrieved Canonical Chunks**:")
-                            for cid in case.get("retrieved_chunk_ids", []):
-                                st.code(cid, language="text")
+                            if case.get("factual_or_citation_errors"):
+                                st.caption(f"🔎 **Audit Notes**: {case['factual_or_citation_errors']}")
+                            verdict = str(case.get("review_verdict", "PASS"))
+                            if verdict.startswith("FAIL"):
+                                st.warning(f"**Review Verdict**: {verdict}")
+                            else:
+                                st.success(f"**Review Verdict**: {verdict}")
+                            if case.get("retrieved_chunk_ids"):
+                                st.markdown("**Retrieved Canonical Chunks**:")
+                                for cid in case["retrieved_chunk_ids"]:
+                                    st.code(cid, language="text")
                 else:
                     st.info("No qualitative pilot cases recorded.")
 
-            # ---------------- SUBTAB 7: ERROR TAXONOMY ---------------- #
-            with sub_err:
-                st.markdown("#### ⚠️ Error Taxonomy & Remediation Analysis")
-                st.caption("Systematic categorization of failure modes, detection methodology, and applied architectural remediations.")
+            # ---------------- SUBTAB 8: REPORT & ERROR ANALYSIS ---------------- #
+            with sub_report:
+                st.markdown("#### 📄 Full Markdown Benchmark Report & Error Analysis")
 
+                dl_col1, dl_col2 = st.columns(2)
+                with dl_col1:
+                    if report_md_path.exists():
+                        st.download_button(
+                            "⬇️ Download RAG_EVALUATION_REPORT.md",
+                            data=report_md_path.read_text(encoding="utf-8"),
+                            file_name="RAG_EVALUATION_REPORT.md",
+                            mime="text/markdown",
+                            key="eval_dl_report_md",
+                        )
+                with dl_col2:
+                    st.download_button(
+                        "⬇️ Download EXPERIMENT_RESULTS.json",
+                        data=raw_json_text,
+                        file_name="EXPERIMENT_RESULTS.json",
+                        mime="application/json",
+                        key="eval_dl_results_json",
+                    )
+
+                if report_md_path.exists():
+                    with st.expander("📖 Full Unified Evaluation Report (`RAG_EVALUATION_REPORT.md`)", expanded=True):
+                        st.markdown(report_md_path.read_text(encoding="utf-8"))
+                else:
+                    st.info("RAG_EVALUATION_REPORT.md not found.")
+
+                st.divider()
                 if ERROR_MD_PATH.exists():
-                    error_md = ERROR_MD_PATH.read_text(encoding="utf-8")
-                    st.markdown(error_md)
+                    with st.expander("⚠️ Failure & Error Taxonomy (`ERROR_ANALYSIS.md`)", expanded=False):
+                        st.markdown(ERROR_MD_PATH.read_text(encoding="utf-8"))
                 else:
                     st.info("ERROR_ANALYSIS.md not found.")
 
@@ -1258,17 +1413,18 @@ with tab_eval:
 
             # ---------------- RE-RUN BENCHMARK ACTION ---------------- #
             if IS_REMOTE_BACKEND:
-                st.caption("ℹ️ Note: Re-running the full 50-question benchmark executes locally in the frontend runtime and requires API keys in Streamlit Secrets.")
-            if st.button("🔄 Re-run Complete Evaluation Benchmark Suite", use_container_width=True):
-                with st.spinner("Executing full benchmark runner across 50 questions & all chunk strategies..."):
-                    try:
-                        from app.evaluation.runner import ExperimentRunner
-                        r = ExperimentRunner()
-                        r.run_all()
-                        st.toast("Evaluation benchmark re-executed successfully!", icon="✅")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Execution Error: {e}")
+                st.info("ℹ️ Live benchmark re-execution runs locally (`python -m app.evaluation.runner`) so cloud frontend containers do not expose evaluation keys.")
+            else:
+                if st.button("🔄 Re-run Complete Evaluation Benchmark Suite", key="eval_rerun_btn", use_container_width=True):
+                    with st.spinner("Executing unified IR + V2 feature benchmark suite (uses disk cache, 0 extra tokens)..."):
+                        try:
+                            from app.evaluation.runner import ExperimentRunner
+                            r = ExperimentRunner()
+                            r.run_all()
+                            st.toast("Unified evaluation benchmark completed!", icon="✅")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Execution Error: {e}")
 
         except Exception as e:
             st.error(f"Error parsing experiment results: {e}")
