@@ -6,6 +6,13 @@ class SourceDocument(BaseModel):
     source: str
     page: int | None = None
     section: str | None = None
+    slide_number: int | None = None
+    sheet_name: str | None = None
+    cell_anchor: str | None = None
+    image_index: int | None = None
+    extraction_method: str | None = None
+    file_type: str | None = None
+    doc_type: str | None = None
     score: float | None = None
     rrf_score: float | None = None
 

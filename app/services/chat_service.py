@@ -11,7 +11,12 @@ from app.services.conversational_engine import (
     match_post_retrieval_tone,
 )
 from app.services.greeting_service import GreetingService
-from app.services.query_understanding import detect_prompt_injection
+from app.services.query_understanding import (
+    detect_prompt_injection,
+    detect_response_language,
+    filter_substantive_history,
+    is_pure_style_followup,
+)
 from app.services.rag_service import RagService
 from app.services.session_service import SessionService
 from app.services.supervisor_service import SupervisorService
@@ -51,6 +56,9 @@ def _is_full_abstention_response(answer: str) -> bool:
         "the provided documents do not contain information",
         "i cannot find information about that",
         "i can't find information about that",
+        "is document mein iske baare mein koi jaankari nahi",
+        "diye gaye documents mein iske baare mein koi jaankari nahi",
+        "is topic ke baare mein diye gaye documents mein",
     )):
         return True
 
@@ -71,12 +79,15 @@ def _is_full_abstention_response(answer: str) -> bool:
         "does not contain information",
         "doesn't contain information",
         "not found in the provided document",
+        "koi jaankari nahi di gayi",
+        "documents mein nahi mila",
+        "documents mein nahi hai",
     ]
     for trigger in not_found_triggers:
         idx = low.find(trigger)
-        if idx != -1 and idx < 80:
+        if idx != -1 and idx < 90:
             prefix = low[:idx]
-            if not any(caveat in prefix for caveat in ("note:", "however", "while ", "although ", "though ")):
+            if not any(caveat in prefix for caveat in ("note:", "however", "while ", "although ", "though ", "lekin ", "halanki ", "magar ")):
                 return True
     return False
 
@@ -111,18 +122,40 @@ class ChatService:
             )
         return result
 
-    def _call_check_relevance(self, question: str, document_id: str | None, top_k: int, session_id: str | None):
+    def _call_check_relevance(
+        self,
+        question: str,
+        document_id: str | None,
+        top_k: int,
+        session_id: str | None,
+        history: list[dict] | None = None,
+    ):
+        kwargs = {
+            "question": question,
+            "document_id": document_id,
+            "top_k": top_k,
+        }
         if session_id is not None:
-            return self.rag_service._check_relevance(
-                question=question,
-                document_id=document_id,
-                top_k=top_k,
-                session_id=session_id,
+            kwargs["session_id"] = session_id
+        if history:
+            kwargs["history"] = history
+        return self.rag_service._check_relevance(**kwargs)
+
+    def _call_engineering_fallback(
+        self,
+        question: str,
+        discipline: str,
+        history: list[dict] | None = None,
+    ) -> dict:
+        if history:
+            return self.rag_service.answer_engineering_fallback(
+                question,
+                discipline=discipline,
+                history=history,
             )
-        return self.rag_service._check_relevance(
-            question=question,
-            document_id=document_id,
-            top_k=top_k,
+        return self.rag_service.answer_engineering_fallback(
+            question,
+            discipline=discipline,
         )
 
     def _call_rag_ask(
@@ -284,6 +317,7 @@ class ChatService:
                 )
 
             # If NO documents are currently uploaded in this session's knowledge base:
+            clean_history = filter_substantive_history(history)
             if not has_documents:
                 is_eng, disc, _ = is_engineering_query(question)
                 if is_eng:
@@ -292,9 +326,43 @@ class ChatService:
                         session_id,
                         client_ip,
                         question,
-                        self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                        self._call_engineering_fallback(question, disc, clean_history),
                         route="engineering_fallback",
                     )
+
+                if is_pure_style_followup(question):
+                    prev_user_q = next(
+                        (m["content"] for m in reversed(clean_history) if str(m.get("role", "")).lower() == "user"),
+                        "",
+                    )
+                    if prev_user_q:
+                        prev_eng, prev_disc, _ = is_engineering_query(prev_user_q)
+                        if prev_eng:
+                            combined_eng_q = f"{prev_user_q} ({question})"
+                            logger.info(f"Translating/continuing previous engineering fallback ({prev_disc}) in requested style.")
+                            return self._log_if_session(
+                                session_id,
+                                client_ip,
+                                question,
+                                self._call_engineering_fallback(combined_eng_q, prev_disc, clean_history),
+                                route="engineering_fallback",
+                            )
+                    if detect_response_language(question, history=clean_history) == "hinglish":
+                        return self._log_if_session(
+                            session_id,
+                            client_ip,
+                            question,
+                            {
+                                "answer": (
+                                    "⚠️ **No Documents Uploaded:** Abhi knowledge base khali hai. "
+                                    "Pehle apna document sidebar ya chat se upload kijiye, ya koi engineering question puchiye — "
+                                    "main aapko proper Hinglish mein explain kar dunga!"
+                                ),
+                                "sources": [],
+                                "out_of_context": True,
+                            },
+                            route="no_documents",
+                        )
 
                 conv_reply = self._try_conversational_fallback(question, history, session_id, client_ip)
                 if conv_reply is not None:
@@ -322,6 +390,7 @@ class ChatService:
                     document_id=document_id,
                     top_k=top_k,
                     session_id=session_id,
+                    history=history,
                 )
                 if is_relevant:
                     logger.info(
@@ -349,7 +418,7 @@ class ChatService:
                         session_id,
                         client_ip,
                         question,
-                        self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                        self._call_engineering_fallback(question, disc, clean_history),
                         route="engineering_fallback",
                     )
 
@@ -364,6 +433,7 @@ class ChatService:
                             "Please upload a document to analyze or ask an engineering, IT, or candidate-evaluation question."
                         ),
                         "sources": [],
+                        "out_of_context": True,
                     },
                     route="out_of_scope",
                 )
@@ -388,7 +458,7 @@ class ChatService:
                             session_id,
                             client_ip,
                             question,
-                            self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                            self._call_engineering_fallback(question, disc, clean_history),
                             route="engineering_fallback",
                         )
 
@@ -409,6 +479,7 @@ class ChatService:
                                 "Please ask a question related to your uploaded documents, or ask an engineering, IT, or candidate-evaluation question."
                             ),
                             "sources": [],
+                            "out_of_context": True,
                         },
                         route="out_of_context",
                     )
@@ -423,7 +494,7 @@ class ChatService:
                             session_id,
                             client_ip,
                             question,
-                            self.rag_service.answer_engineering_fallback(question, discipline=disc),
+                            self._call_engineering_fallback(question, disc, clean_history),
                             route="engineering_fallback",
                         )
                     else:
@@ -443,6 +514,7 @@ class ChatService:
                                     "Please ask a question related to your uploaded documents, or ask an engineering question."
                                 ),
                                 "sources": [],
+                                "out_of_context": True,
                             },
                             route="out_of_context",
                         )

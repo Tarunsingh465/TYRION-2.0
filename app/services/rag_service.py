@@ -12,6 +12,9 @@ from app.services.query_understanding import (
     SUMMARY_KEYWORDS,
     build_search_query,
     classify_query_intent,
+    detect_response_language,
+    filter_substantive_history,
+    get_language_instruction,
 )
 from app.vectorstore.pinecone import PineconeManager
 
@@ -66,10 +69,11 @@ class RagService:
             logger.info("RagService: No active documents in knowledge base. Bypassing retrieval.")
             return False, 0.0, []
 
-        intent = classify_query_intent(question, active_docs=active_docs, history=history)
+        clean_history = filter_substantive_history(history)
+        intent = classify_query_intent(question, active_docs=active_docs, history=clean_history)
         is_summary = intent.is_overview
         search_query, is_broad_query = self._get_search_query(
-            question, active_docs=active_docs, history=history
+            question, active_docs=active_docs, history=clean_history
         )
 
         # 1. Check Dense candidates
@@ -91,7 +95,9 @@ class RagService:
         )
 
         corpus_fallback = []
-        if not dense_results and not bm25_results and (intent.is_overview or intent.mentions_active_doc):
+        if not dense_results and not bm25_results and (
+            intent.is_overview or intent.mentions_active_doc or (intent.is_style_followup and bool(active_docs))
+        ):
             overview_docs = self.retriever.get_corpus_overview_chunks(
                 active_docs=active_docs,
                 document_id=document_id,
@@ -196,7 +202,12 @@ class RagService:
             "similarity_score": top_score,
         }
 
-    def answer_engineering_fallback(self, question: str, discipline: str = "general") -> dict:
+    def answer_engineering_fallback(
+        self,
+        question: str,
+        discipline: str = "general",
+        history: list[dict] | None = None,
+    ) -> dict:
         """
         Provides a concise, grounded engineering explanation when no documents match in the RAG store.
         Strictly follows user requirements:
@@ -204,6 +215,19 @@ class RagService:
         2. Answers in a concise paragraph explaining the problem and key corrective measures.
         3. Asks user to upload relevant docs if they need a detailed/site-specific solution.
         """
+        clean_history = filter_substantive_history(history)
+        resp_lang = detect_response_language(question, history=clean_history)
+        lang_inst = get_language_instruction(question, history=clean_history)
+        history_snippet = ""
+        if clean_history:
+            recent = [
+                f"{str(m.get('role', 'user')).capitalize()}: {str(m.get('content', ''))[:300]}"
+                for m in clean_history[-2:]
+                if m.get("content")
+            ]
+            if recent:
+                history_snippet = "\nPrevious Conversation:\n" + "\n".join(recent) + "\n"
+
         is_issue = any(
             kw in question.lower()
             for kw in [
@@ -228,6 +252,11 @@ class RagService:
                 f"Use bold for key terms. Do not include greetings or disclaimers."
             )
 
+        if history_snippet:
+            prompt += history_snippet
+        if lang_inst:
+            prompt += f"\n\n{lang_inst}"
+
         try:
             llm = LLMClient(temperature=0.2, max_tokens=2048).llm
             response = llm.invoke(prompt)
@@ -235,13 +264,21 @@ class RagService:
             if not content:
                 content = str(response)
 
-            answer = (
-                "ℹ️ **Note:** No relevant documents were found in the uploaded knowledge base for this query. "
-                "The following answer is provided from general engineering principles:\n\n"
-                f"{content.strip()}\n\n"
-                "📂 *For a detailed, component-specific, or manufacturer-compliant solution, "
-                "please upload the relevant equipment manual, datasheet, or specification document to the sidebar.*"
-            )
+            if resp_lang == "hinglish":
+                answer = (
+                    "ℹ️ **Note:** Uploaded knowledge base mein is query se related koi document nahi mila. "
+                    "Ye answer general engineering principles ke base par diya gaya hai:\n\n"
+                    f"{content.strip()}\n\n"
+                    "📂 *Detailed ya equipment-specific solution ke liye sidebar se apna technical manual, datasheet, ya specification document upload kijiye.*"
+                )
+            else:
+                answer = (
+                    "ℹ️ **Note:** No relevant documents were found in the uploaded knowledge base for this query. "
+                    "The following answer is provided from general engineering principles:\n\n"
+                    f"{content.strip()}\n\n"
+                    "📂 *For a detailed, component-specific, or manufacturer-compliant solution, "
+                    "please upload the relevant equipment manual, datasheet, or specification document to the sidebar.*"
+                )
 
             return {
                 "answer": answer,

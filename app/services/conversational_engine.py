@@ -42,6 +42,7 @@ INTENT_PATTERNS = [
         "patterns": [
             r"^(how\s+are\s+you|how\s+r\s+u|how\s+do\s+you\s+do|how\s+are\s+things|how\s+is\s+it\s+going|hows\s+it\s+going|how\s+are\s+you\s+doing|whats\s+up|what\s+is\s+up|sup)(\s+(today|doing|there|doing\s+today))?$",
             r"\b(how\s+are\s+you|how\s+are\s+you\s+doing|how\s+is\s+it\s+going|hows\s+it\s+going)\b",
+            r"^(?:kya\s+haal\s+hai|kaise\s+ho|kaise\s+hai|sab\s+badhiya|kya\s+chal\s+raha\s+hai)(?:\s+(?:bhai|bro|yaar|dost))?$",
         ],
         "response": (
             "I'm doing well, thank you for asking! 🚀\n\n"
@@ -118,8 +119,8 @@ INTENT_PATTERNS = [
     {
         "id": "courtesy_thanks",
         "patterns": [
-            r"\b(thanks|thank\s+you|thanku|thx|appreciate\s+it)\b",
-            r"^(ok|okay|cool|awesome|great|nice|perfect|got\s+it|sounds\s+good|alright|fine)$",
+            r"\b(thanks|thank\s+you|thanku|thx|appreciate\s+it|shukriya|dhanyawad|dhanyavaad)\b",
+            r"^(ok|okay|cool|awesome|great|nice|perfect|got\s+it|sounds\s+good|alright|fine|theek\s+hai|thik\s+hai|sahi\s+hai|mast|badiya|badhiya)$",
         ],
         "response": (
             "You're very welcome! 😊 Feel free to ask any other questions or upload more documents whenever you're ready."
@@ -167,8 +168,8 @@ INTENT_PATTERNS = [
     {
         "id": "simple_greeting",
         "patterns": [
-            r"^(hi|hello|hey|hola|howdy|greetings|good\s+morning|good\s+afternoon|good\s+evening)$",
-            r"^(hi|hello|hey)\s+(there|buddy|assistant|friend)$",
+            r"^(hi|hello|hey|hola|howdy|greetings|namaste|namaskar|hello\s+bhai|hi\s+bhai|hey\s+bhai|good\s+morning|good\s+afternoon|good\s+evening)$",
+            r"^(hi|hello|hey)\s+(there|buddy|assistant|friend|bro|yaar)$",
         ],
         "response": (
             "Hello! I am your RAG & Industrial Intelligence Assistant. "
@@ -249,6 +250,7 @@ POST_RETRIEVAL_TONE_PATTERNS = [
             r"\b(?:good|great|nice|awesome|amazing|fantastic|wonderful|excellent|brilliant|superb)\s+(?:job|work|one|answer|response|effort|stuff)\b",
             r"\b(?:well\s+done|nicely\s+done|nailed\s+it|spot\s+on|you\s+rock|kudos|bravo|respect|chef(?:'s)?\s+kiss)\b",
             r"\b(?:very\s+helpful|super\s+helpful|that\s+helped|helped\s+a\s+lot|saved\s+my\s+day|love\s+(?:this|it)|appreciated)\b",
+            r"\b(?:badiya|badhiya|shabaash|bahut\s+accha|bohot\s+acha|kamaal\s+ka)\b",
             r"^(?:impressive|brilliant|superb|fantastic|excellent|wonderful|amazing|gg|good\s+bot)(?:\s+(?:bro|man|buddy|friend|ai|tyrion))?$",
         ],
         "response": "Thank you! Glad that helped 😊 Feel free to ask another question or upload more files anytime.",
@@ -261,6 +263,7 @@ POST_RETRIEVAL_TONE_PATTERNS = [
             r"\b(?:annoying|frustrating|frustrated|irritating|ridiculous|nonsense|bullshit|wtf|what\s+the\s+hell|shut\s+up|hate\s+this|waste\s+of\s+time|disappointed)\b",
             r"\b(?:wrong\s+answer|bad\s+answer|bad\s+job|poor\s+response|not\s+helpful|not\s+working|makes\s+no\s+sense|not\s+making\s+sense)\b",
             r"\b(?:didnt\s+understand|not\s+understanding|wrong\s+with\s+you|cant\s+even\s+understand|messing\s+up)\b",
+            r"\b(?:bakwas|bekaar|faltu|samajh\s+(?:nahi|nhi)\s+aaya|galat\s+(?:answer|jawaab))\b",
         ],
         "response": (
             "I hear your frustration, and I'm sorry that missed the mark. "
@@ -271,8 +274,8 @@ POST_RETRIEVAL_TONE_PATTERNS = [
         "id": "tone_casual_acknowledgment_banter",
         "tone": "casual",
         "patterns": [
-            r"^(?:makes\s+sense|gotcha|understood|fair\s+enough|noted|oh\s+okay|oh\s+i\s+see|i\s+see|alright\s+then|okay\s+then)\b",
-            r"^(?:no\s+worries|no\s+problem|np|never\s+mind|nvm|all\s+good|its\s+fine|thats\s+fine|fine\s+then)\b",
+            r"^(?:makes\s+sense|gotcha|understood|fair\s+enough|noted|oh\s+okay|oh\s+i\s+see|i\s+see|alright\s+then|okay\s+then|achha|accha|samajh\s+gaya|samjha)\b",
+            r"^(?:no\s+worries|no\s+problem|np|never\s+mind|nvm|all\s+good|its\s+fine|thats\s+fine|fine\s+then|koi\s+baat\s+nahi|chalo\s+theek)\b",
             r"^(?:just\s+(?:testing|checking)|testing(?:\s+123)?|are\s+you\s+there|you\s+there|hello\s+there|hey\s+man|hey\s+bro|yo|sup|heya)\b",
             r"^(?:good\s+night|sweet\s+dreams|catch\s+you\s+later|cheers|lol|lmao|haha+|wow+|hmm+)(?:\s+(?:bro|man|buddy|friend))?$",
         ],

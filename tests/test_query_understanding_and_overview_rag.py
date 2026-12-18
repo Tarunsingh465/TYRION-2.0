@@ -14,8 +14,10 @@ from langchain_core.documents import Document
 
 from app.core.config import settings
 from app.db.database import reset_engine_for_testing
+from app.llm.chain import RAGChain
 from app.retrieval.bm25 import BM25Index, BM25Manager
 from app.retrieval.retriever import Retriever
+from app.schemas.response import ChatResponse
 from app.services.chat_service import ChatService
 from app.services.conversational_engine import (
     looks_like_external_factual_query,
@@ -24,9 +26,14 @@ from app.services.conversational_engine import (
 )
 from app.services.greeting_service import GreetingService
 from app.services.query_understanding import (
+    HINGLISH_RESPONSE_INSTRUCTION,
     build_search_query,
     classify_query_intent,
     detect_prompt_injection,
+    detect_response_language,
+    filter_substantive_history,
+    get_language_instruction,
+    is_pure_style_followup,
 )
 from app.services.rag_service import RagService
 from app.services.supervisor_service import SupervisorService
@@ -299,6 +306,169 @@ class TestQueryUnderstandingAndOverviewRag(unittest.TestCase):
             no_doc_praise = chat.chat("Well done!")
             self.assertIn("glad", no_doc_praise["answer"].lower())
             self.assertEqual(no_doc_praise["sources"], [])
+
+    @patch("app.services.rag_service.Path.exists", return_value=True)
+    @patch("app.services.rag_service.Path.iterdir")
+    def test_hinglish_followup_overview_and_script_enforcement(self, mock_iterdir, _mock_exists):
+        """
+        Regression test for Hinglish queries & style follow-ups:
+        - 'Explain in hinglish' and 'Explain summary in Hinglish' route cleanly to RAG (never Out-of-Domain).
+        - Natural Hinglish doc questions ('Ye document kya hai', 'Haa ye document...') detect Hinglish mode.
+        - Romanized Hinglish prompt instruction (Latin alphabet, zero Devanagari, English tech words kept) is passed.
+        - External trivia in Hinglish still blocks as Out-of-Domain.
+        - Prior refusal banners in chat history are filtered out cleanly.
+        """
+        mock_file = MagicMock()
+        mock_file.is_file.return_value = True
+        mock_file.name = "Tarun-AIE.pdf"
+        mock_iterdir.return_value = [mock_file]
+
+        # 1. Pure style follow-up & natural Hinglish classification
+        self.assertTrue(is_pure_style_followup("Explain in hinglish"))
+        self.assertTrue(is_pure_style_followup("Hinglish me batao"))
+        self.assertFalse(is_pure_style_followup("Who won FIFA World Cup in hinglish"))
+
+        hist_with_refusal = [
+            {"role": "user", "content": "Summarize Tarun resume"},
+            {"role": "assistant", "content": "Tarun is an AI Engineer skilled in Python, FastAPI, and RAG."},
+            {"role": "user", "content": "Explain in hinglish"},
+            {"role": "assistant", "content": "⚠️ **Out-of-Domain Request:** The RAG system is not authorized..."},
+        ]
+        cleaned_hist = filter_substantive_history(hist_with_refusal)
+        self.assertEqual(len(cleaned_hist), 3)
+        self.assertNotIn("Out-of-Domain", " ".join(m["content"] for m in cleaned_hist))
+
+        for q in [
+            "Explain in hinglish",
+            "Explain summary in Hinglish",
+            "Haa ye document kya hai hinglish me batao",
+            "Ye file kis baare mein hai?",
+        ]:
+            intent = classify_query_intent(q, active_docs=["Tarun-AIE.pdf"], history=hist_with_refusal)
+            self.assertEqual(intent.response_language, "hinglish", f"Failed Hinglish detection for {q!r}")
+            self.assertTrue(intent.has_doc_signal, f"Expected doc signal for {q!r}")
+
+        # Explicit English switches back cleanly even after Hinglish history
+        self.assertEqual(
+            detect_response_language("Explain in English", history=[{"role": "user", "content": "Explain in hinglish"}]),
+            "default",
+        )
+        # Normal English query does not false-trigger Hinglish
+        self.assertEqual(detect_response_language("Summarize the uploaded engineering document"), "default")
+
+        # 2. Search query strips noise & preserves topic for 'Explain in hinglish'
+        sq, is_broad = build_search_query("Explain in hinglish", active_docs=["Tarun-AIE.pdf"], history=hist_with_refusal)
+        self.assertTrue(is_broad)
+        self.assertIn("tarun aie", sq.lower())
+        self.assertIn("python", sq.lower())
+
+        # 3. Relevance gate accepts Hinglish style follow-ups & rejects Hinglish off-domain trivia
+        rag = RagService()
+        sample_chunk = Document(
+            page_content="Tarun - AI Engineer with FastAPI and RAG experience.",
+            metadata={"file_name": "Tarun-AIE.pdf", "page": 1, "chunk_id": "Tarun-AIE.pdf_medium_0"},
+        )
+        with patch.object(rag.retriever, "retrieve_dense", return_value=[(sample_chunk, 0.25)]), \
+             patch.object(rag.retriever, "retrieve_bm25", return_value=[]):
+            is_rel_style, _, _ = rag._check_relevance("Explain in hinglish", history=hist_with_refusal)
+            self.assertTrue(is_rel_style)
+
+            is_rel_empty_hist, _, _ = rag._check_relevance("Explain in hinglish", history=[])
+            self.assertTrue(is_rel_empty_hist)
+
+            is_rel_oot, _, _ = rag._check_relevance("Father of nation kaun hai hinglish me batao", history=[])
+            self.assertFalse(is_rel_oot)
+
+        # 4. RAGChain passes Romanized Hinglish instruction (zero Devanagari) to prompt chain
+        inst = get_language_instruction("Explain summary in Hinglish")
+        self.assertIn("Roman / Latin script", inst)
+        self.assertIn("Haa, ye Document ek engineering ka example hai", inst)
+
+        chain = RAGChain.__new__(RAGChain)
+        chain.retriever = MagicMock()
+        chain.retriever._get_active_documents.return_value = ["Tarun-AIE.pdf"]
+        chain.retriever.retrieve_overview.return_value = [sample_chunk]
+        chain.chain = MagicMock()
+        chain.chain.invoke.return_value = "Haa, ye Document Tarun ka AI Engineer resume hai."
+
+        chain.invoke("Explain in hinglish", history=hist_with_refusal)
+        chain_call_payload = chain.chain.invoke.call_args[0][0]
+        self.assertEqual(chain_call_payload["language_instruction"], HINGLISH_RESPONSE_INSTRUCTION)
+        self.assertNotIn("Out-of-Domain", chain_call_payload["chat_history"])
+
+        # 5. No-docs engineering follow-up ('What is deadlock?' -> 'Explain in hinglish') works cleanly
+        with patch("app.services.chat_service.get_active_documents", return_value=[]), \
+             patch.object(RagService, "answer_engineering_fallback", return_value={"answer": "Deadlock ek state hai...", "sources": []}) as mock_fb:
+            chat = ChatService()
+            fb_res = chat.chat(
+                "Explain in hinglish",
+                history=[
+                    {"role": "user", "content": "What is deadlock?"},
+                    {"role": "assistant", "content": "Deadlock occurs when processes wait cyclically."},
+                ],
+            )
+            self.assertIn("Deadlock", fb_res["answer"])
+            mock_fb.assert_called_once()
+
+    def test_retrieve_overview_preserves_semantic_hits_on_large_corpus_and_source_schema(self):
+        """Large >max_chunks corpora must keep targeted semantic hits alongside start-to-end overview."""
+        sid = "c1b2c3d4e5f6c1b2c3d4e5f6"
+        idx = BM25Index(storage_path=self.test_dir / f"{sid}_large.json")
+        docs = [
+            Document(
+                page_content=f"Document chunk number {i}.",
+                metadata={
+                    "file_name": "big_manual.pdf",
+                    "source": "big_manual.pdf",
+                    "page": i + 1,
+                    "chunk_index": i,
+                    "chunk_id": f"{sid}_big_manual.pdf_medium_{i}",
+                    "session_id": sid,
+                },
+            )
+            for i in range(30)
+        ]
+        idx.add_documents(docs)
+
+        target_chunk = docs[13]  # Non-stride chunk likely missed by coarse 20-chunk stride
+        retriever = Retriever()
+        with patch.object(BM25Manager, "get_index", return_value=idx), \
+             patch.object(retriever, "_get_active_documents", return_value=["big_manual.pdf"]), \
+             patch.object(retriever, "retrieve", return_value=[target_chunk]):
+            overview = retriever.retrieve_overview(
+                query="Module 14 details",
+                session_id=sid,
+                max_chunks=10,
+            )
+
+        self.assertLessEqual(len(overview), 10)
+        cids = [d.metadata["chunk_id"] for d in overview]
+        self.assertIn(target_chunk.metadata["chunk_id"], cids)
+        self.assertEqual(overview[0].metadata["page"], 1)
+
+        # SourceDocument schema preserves multimodal / tabular / slide provenance fields
+        resp = ChatResponse(
+            answer="Ok",
+            sources=[
+                {
+                    "source": "deck.pptx",
+                    "page": 3,
+                    "slide_number": 3,
+                    "sheet_name": "Specs",
+                    "cell_anchor": "Cell (Row 4, Column 2)",
+                    "image_index": 1,
+                    "extraction_method": "nvidia_nim_vl",
+                    "file_type": ".pptx",
+                    "doc_type": "pptx_embedded_image",
+                }
+            ],
+            out_of_context=False,
+        )
+        src = resp.sources[0]
+        self.assertEqual(src.slide_number, 3)
+        self.assertEqual(src.sheet_name, "Specs")
+        self.assertEqual(src.extraction_method, "nvidia_nim_vl")
+        self.assertEqual(src.doc_type, "pptx_embedded_image")
 
 
 if __name__ == "__main__":

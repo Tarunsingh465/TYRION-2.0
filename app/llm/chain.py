@@ -7,6 +7,8 @@ from app.services.query_understanding import (
     EVALUATIVE_KEYWORDS,
     build_search_query,
     classify_query_intent,
+    filter_substantive_history,
+    get_language_instruction,
 )
 
 
@@ -51,13 +53,14 @@ class RAGChain:
         session_id: str | None = None,
     ):
         active_docs = self.retriever._get_active_documents(session_id=session_id)
-        intent = classify_query_intent(question, active_docs=active_docs, history=history)
-        search_query, _ = build_search_query(question, active_docs=active_docs, history=history)
+        clean_history = filter_substantive_history(history)
+        intent = classify_query_intent(question, active_docs=active_docs, history=clean_history)
+        search_query, _ = build_search_query(question, active_docs=active_docs, history=clean_history)
 
         use_overview = (
             mode == "hybrid"
             and document_id is None
-            and (intent.is_overview or intent.has_doc_signal or intent.is_evaluative)
+            and (intent.is_overview or intent.has_doc_signal or intent.is_evaluative or intent.is_style_followup)
         )
         if use_overview:
             overview_limit = max(top_k, 20) if intent.is_overview else max(top_k, 10)
@@ -80,11 +83,11 @@ class RAGChain:
 
         context = _format_context_with_provenance(docs)
 
-        # Format recent conversation turns cleanly for multi-turn follow-up understanding
+        # Format recent substantive conversation turns cleanly for multi-turn follow-up understanding
         chat_history = "None."
-        if history:
+        if clean_history:
             history_lines = []
-            for msg in history[-6:]:
+            for msg in clean_history[-6:]:
                 role = str(msg.get("role", "User")).capitalize()
                 content = str(msg.get("content", "")).strip()
                 if content:
@@ -93,11 +96,13 @@ class RAGChain:
             if history_lines:
                 chat_history = "\n".join(history_lines)
 
+        language_instruction = get_language_instruction(question, history=clean_history)
         answer = self.chain.invoke(
             {
                 "context": context,
                 "chat_history": chat_history,
                 "question": question,
+                "language_instruction": language_instruction,
             }
         )
 

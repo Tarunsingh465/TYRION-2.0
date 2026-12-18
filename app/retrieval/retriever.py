@@ -303,10 +303,38 @@ class Retriever:
         if not overview_docs:
             return semantic_docs
 
+        def _doc_key(doc: Document) -> str:
+            return str(doc.metadata.get("chunk_id") or "") or doc.page_content[:120]
+
+        overview_keys = {_doc_key(d) for d in overview_docs}
+        extra_semantic = [d for d in semantic_docs if _doc_key(d) not in overview_keys]
+
+        # Reserve slots for query-targeted semantic hits so large corpora (> max_chunks)
+        # still include exact matching passages alongside evenly sampled overview context.
+        reserved_semantic = (
+            extra_semantic[: min(len(extra_semantic), max(4, max_chunks // 4))]
+            if len(overview_docs) + len(extra_semantic) > max_chunks
+            else extra_semantic
+        )
+        overview_cap = max(1, max_chunks - len(reserved_semantic))
+        if len(overview_docs) > overview_cap:
+            if overview_cap == 1:
+                sampled_overview = [overview_docs[0]]
+            else:
+                step = (len(overview_docs) - 1) / float(overview_cap - 1)
+                sampled_idxs: list[int] = []
+                for i in range(overview_cap):
+                    pos = round(i * step)
+                    if not sampled_idxs or pos != sampled_idxs[-1]:
+                        sampled_idxs.append(pos)
+                sampled_overview = [overview_docs[pos] for pos in sampled_idxs]
+        else:
+            sampled_overview = overview_docs
+
         merged: List[Document] = []
         seen_keys: set[str] = set()
-        for doc in [*overview_docs, *semantic_docs]:
-            key = str(doc.metadata.get("chunk_id") or "") or doc.page_content[:120]
+        for doc in [*sampled_overview, *reserved_semantic]:
+            key = _doc_key(doc)
             if key in seen_keys:
                 continue
             seen_keys.add(key)
