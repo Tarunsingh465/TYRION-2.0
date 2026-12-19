@@ -777,6 +777,48 @@ class TestMultilingualAndTarunGuardrails(unittest.TestCase):
         )
         self.assertIn("ENGLISH — STRICT", en_after_hg_turn)
 
+    def test_assistant_language_capability_queries_answered_accurately_zero_sources(self):
+        """
+        Asking 'How many languages can you speak ?' (even with documents active) must NOT
+        route to RAG, falsely claim English-only, or attach irrelevant document citations.
+        Meanwhile, resume questions about a candidate's languages ('What languages does he know?')
+        must NOT be hijacked by assistant capability rules.
+        """
+        from app.services.chat_service import ChatService
+
+        for q in [
+            "How many languages can you speak ?",
+            "What languages do you support?",
+            "Can you speak Hindi or Spanish?",
+            "Are you multilingual?",
+        ]:
+            m = match_conversational_intent(q, has_documents=True)
+            self.assertIsNotNone(m, f"Expected zero-API match for {q!r}")
+            self.assertEqual(m["id"], "language_capabilities")
+            self.assertIn("multilingual", m["response"].lower())
+            self.assertIn("hinglish", m["response"].lower())
+            self.assertIn("tarun", m["response"].lower())
+
+        m_hg = match_conversational_intent("Kitni languages bol sakte ho?", has_documents=True)
+        self.assertIsNotNone(m_hg)
+        self.assertEqual(m_hg["id"], "language_capabilities_hinglish")
+        self.assertIn("Romanized Hinglish", m_hg["response"])
+
+        # Candidate resume language questions & style follow-ups must NOT be hijacked by bot capabilities!
+        self.assertIsNone(match_conversational_intent("What languages does he know according to the resume?", has_documents=True))
+        self.assertIsNone(match_conversational_intent("How many programming languages can Rishikesh use?", has_documents=True))
+        self.assertIsNone(match_conversational_intent("Can you reply in Hinglish?", has_documents=True))
+
+        # End-to-end ChatService returns 0 sources and accurate multilingual answer without hitting RagService
+        chat = ChatService()
+        with patch("app.services.chat_service.get_active_documents", return_value=["AI report.pdf"]), \
+             patch.object(chat.rag_service, "ask") as mock_ask:
+            res = chat.chat("How many languages can you speak ?")
+        mock_ask.assert_not_called()
+        self.assertEqual(res["sources"], [])
+        self.assertIn("Hindi", res["answer"])
+        self.assertIn("Hinglish", res["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

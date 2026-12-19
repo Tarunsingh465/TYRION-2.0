@@ -96,8 +96,40 @@ INTENT_PATTERNS = [
             "1. **Document Q&A:** Upload any technical document, report, or resume, and ask questions. I retrieve exact excerpts with page citations.\n"
             "2. **Engineering Calculations:** Ask questions involving formulas, derivations, design standards, and technical specifications.\n"
             "3. **Zero-Cost Conversations:** Common conversational questions and greetings respond instantly without wasting any API credits.\n"
-            "4. **Multi-Format Ingestion:** Supports PDF, DOCX, PPTX, TXT, MD, CSV, and XLSX.\n\n"
+            "4. **Multi-Format Ingestion:** Supports PDF, DOCX, PPTX, TXT, MD, CSV, XLSX, and images (PNG/JPG/WEBP/TIFF/BMP).\n"
+            "5. **Multilingual & Hinglish Support:** Ask in **English**, **Romanized Hinglish**, or major **native languages** (Hindi, Spanish, French, German, Tamil, Bengali, Japanese, Arabic, etc.) and receive grounded answers in your language.\n\n"
             "Try uploading a document on the left, or ask me an engineering query!"
+        ),
+    },
+
+    # 4b. Assistant Multilingual Capabilities (Hinglish & English; strictly checks assistant/you, never candidate resumes)
+    {
+        "id": "language_capabilities_hinglish",
+        "patterns": [
+            r"\b(?:kitni|kitne|kaun\s*si|kaunsi|konsi|kya)\b.{0,25}\b(?:languages?|bhasha(?:yein|en)?|zubaan)\b.{0,25}\b(?:bol|samajh|sakte|sakti|skte|aati|jaante|support)\b",
+            r"\b(?:kya|aap|tum)\b.{0,15}\b(?:hindi|hinglish|english|spanish|french|tamil|bengali|marathi|native|multiple|multi)\b.{0,20}\b(?:bol|samajh|baat|likh)\s+(?:sakte|skte|sakti|paoge|pate)\b",
+        ],
+        "response": (
+            "Main **TYRION-2.0** hoon (developed by **Tarun**), aur main **multilingual Q&A** support karta hoon! 🌍\n\n"
+            "- **English & Hinglish:** English questions ka answer strictly **English** mein aur Romanized Hinglish questions (jaise *\"Toh kya isko hire kr sakte hai ?\"* ya *\"in hinglish\"*) ka answer proper **Romanized Hinglish** mein milta hai.\n"
+            "- **Native Languages:** Aap **Hindi (हिन्दी), Spanish, French, German, Portuguese, Italian, Tamil, Telugu, Bengali, Marathi, Gujarati, Punjabi, Arabic, Japanese, Korean, Chinese** aur kai dusri major languages mein sawal puch sakte hain — main usi language mein document-grounded answer dunga.\n"
+            "- **Guardrail:** Agar query bilkul unintelligible ho ya koi unknown dialect ho jisme hallucination ka risk ho, toh main **Tarun ke guardrails** ke hisab se aapse English mein puchne ke liye kahunga."
+        ),
+    },
+    {
+        "id": "language_capabilities",
+        "patterns": [
+            r"\b(?:how\s+many|what|which)\s+(?:different\s+)?languages?\s+(?:can|do|does)\s+(?:you|u|tyrion|this\s+(?:ai|bot|assistant|system|app|rag))\b",
+            r"\b(?:can|do)\s+(?:you|u)\s+(?:speak|understand|talk\s+in|write\s+in|reply\s+in|respond\s+in|answer\s+in|support|handle)\s+(?:(?:multiple|many|other|different|native|foreign|indian|all|any)\s+)?languages?\b",
+            r"\b(?:can|do)\s+(?:you|u)\s+(?:speak|understand|talk\s+in)\s+(?:hindi|hinglish|spanish|french|german|portuguese|italian|tamil|telugu|bengali|marathi|gujarati|punjabi|kannada|malayalam|arabic|japanese|korean|chinese|russian)\b",
+            r"\b(?:are\s+(?:you|u)|is\s+(?:tyrion|this\s+(?:ai|bot|assistant)))\s+multi[- ]?lingual\b",
+            r"\b(?:what|which)\s+languages?\s+(?:are|is)\s+supported\b",
+        ],
+        "response": (
+            "I am **TYRION-2.0**, developed by **Tarun**, and I support **multilingual document Q&A**! 🌍\n\n"
+            "- **English & Hinglish:** I reply strictly in **English** for English questions, and in **Romanized Hinglish** (Latin script only) when you write in Hinglish or explicitly ask for Hinglish.\n"
+            "- **Native Languages:** You can ask questions in major native languages and scripts — including **Hindi (हिन्दी), Spanish, French, German, Portuguese, Italian, Tamil, Telugu, Bengali, Marathi, Gujarati, Punjabi, Kannada, Malayalam, Arabic, Japanese, Korean, Chinese**, and more — and I will understand your query and answer **strictly in your language**.\n"
+            "- **Anti-Hallucination Guardrail:** If a query is unintelligible or in an unrecognized language/dialect I cannot reliably understand without guessing, I will ask you to use **English** due to the guardrails defined by **Tarun**."
         ),
     },
 

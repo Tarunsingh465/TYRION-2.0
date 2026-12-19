@@ -8,7 +8,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.30%2B-FF4B4B.svg)](https://streamlit.io/)
 [![Pinecone](https://img.shields.io/badge/Pinecone-Serverless%20Vector%20DB-green.svg)](https://www.pinecone.io/)
-[![Tests](https://img.shields.io/badge/Tests-158%20Passed%20(100%25)-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-159%20Passed%20(100%25)-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -154,7 +154,7 @@ flowchart TD
 | **Document Parsers** | `pypdf`, `pypdfium2`, `python-docx`, `python-pptx`, `pandas`, `openpyxl`, `tabulate`, `Pillow`, `pytesseract` | Format-specific local extraction, full-page PDFium rendering for vector-outlined/image PDFs, and Gemini Vision / Tesseract OCR for scanned pages, technical images, and embedded diagrams. |
 | **Quota & Cache Engine** | Two-Tier Persistent Disk & Memory Cache | SHA-256 byte caching for vision findings & text embeddings; daily call ceilings, per-upload limits, and exponential jitter backoff on 429 errors. |
 | **Session Isolation & Audit DB** | **SQLAlchemy** (**Supabase Postgres** / **MySQL 8.0** / SQLite) | Isolates per-browser storage/BM25/Pinecone via `session_id` + `session_token` with TTL auto-cleanup while logging session IP/visit times, document metadata, and query audit trails. |
-| **Test Suite** | Python **`unittest`** | 158 unit, integration, multimodal vision, quota protection, query understanding, resume prerequisite auditing, multilingual/Unicode BM25 & Tarun guardrail, conversational tone, security/isolation, evaluation suite, and frontend tests achieving 100% pass rate. |
+| **Test Suite** | Python **`unittest`** | 159 unit, integration, multimodal vision, quota protection, query understanding, resume prerequisite auditing, multilingual/Unicode BM25 & Tarun guardrail, conversational tone, security/isolation, evaluation suite, and frontend tests achieving 100% pass rate. |
 
 ---
 
@@ -327,7 +327,7 @@ In a separate terminal window:
 - Web UI will launch at: `http://localhost:8501`
 
 ### Step 7: Run the Automated Test Suite
-Execute all 158 tests to verify full pipeline, isolation, security, resume prerequisite auditing, multilingual/guardrail behavior, evaluation suite, and frontend UX integrity:
+Execute all 159 tests to verify full pipeline, isolation, security, resume prerequisite auditing, multilingual/guardrail behavior, evaluation suite, and frontend UX integrity:
 ```powershell
 python -m unittest discover -s tests -v
 ```
