@@ -16,6 +16,8 @@ Provides deterministic sub-millisecond classification so all RAG layers
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import threading
+import unicodedata
 from typing import Literal, Optional
 
 from app.core.engineering import is_engineering_query
@@ -23,19 +25,50 @@ from app.core.engineering import is_engineering_query
 
 ResponseLanguage = Literal["hinglish", "hindi", "default"]
 
+UNUNDERSTOOD_GUARDRAIL_MESSAGE = (
+    "Please use English — I'm not able to understand the query due to my guardrails defined by Tarun."
+)
+
+ENGLISH_RESPONSE_INSTRUCTION = (
+    "RESPONSE LANGUAGE REQUIREMENT (ENGLISH — STRICT):\n"
+    "- Answer strictly in clear, natural English.\n"
+    "- Do NOT mix in Hindi or Hinglish words, even if earlier chat turns used Hinglish or the user's phrasing includes Hinglish words.\n"
+    f"- GUARDRAIL FALLBACK: If you cannot understand the query reliably without guessing or hallucinating, output EXACTLY: \"{UNUNDERSTOOD_GUARDRAIL_MESSAGE}\""
+)
+
 HINGLISH_RESPONSE_INSTRUCTION = (
     "RESPONSE LANGUAGE REQUIREMENT (ROMANIZED HINGLISH — STRICT):\n"
-    "- Write your entire answer in natural, conversational **Hinglish** using ONLY the **Roman / Latin script (English alphabet A-Z, a-z)**.\n"
+    "- The user explicitly requested Hinglish. Write your entire answer in natural, conversational **Hinglish** using ONLY the **Roman / Latin script (English alphabet A-Z, a-z)**.\n"
     "- STRICTLY FORBIDDEN: Do NOT use Devanagari / Hindi Unicode script (e.g., NEVER write यह, है, इंजीनियरिंग, डॉक्यूमेंट, और) anywhere in your answer.\n"
     "- Keep ALL English nouns, technical terms, tools, headings, metrics, frameworks, and document titles in normal English spelling, connected smoothly with natural Hindi grammar in Roman script.\n"
     "- Match this exact style: \"Haa, ye Document ek engineering ka example hai. Isme key topics, technical skills, aur system architecture clearly explain kiye gaye hain.\"\n"
-    "- Stay 100% faithful to the retrieved document excerpts and preserve Markdown formatting and source citations (`[Source | Page]`)."
+    "- Stay 100% faithful to the retrieved document excerpts and preserve Markdown formatting and source citations (`[Source | Page]`).\n"
+    f"- GUARDRAIL FALLBACK: If you cannot understand the query reliably without guessing or hallucinating, output EXACTLY: \"{UNUNDERSTOOD_GUARDRAIL_MESSAGE}\""
 )
 
 HINDI_RESPONSE_INSTRUCTION = (
     "RESPONSE LANGUAGE REQUIREMENT (HINDI):\n"
-    "- Answer clearly in Hindi while preserving exact technical terms, tool names, numbers, and source citations (`[Source | Page]`) accurately from the provided context."
+    "- Answer clearly in Hindi while preserving exact technical terms, tool names, numbers, and source citations (`[Source | Page]`) accurately from the provided context.\n"
+    f"- GUARDRAIL FALLBACK: If you cannot understand the query reliably without guessing or hallucinating, output EXACTLY: \"{UNUNDERSTOOD_GUARDRAIL_MESSAGE}\""
 )
+
+SIMPLE_LANGUAGE_INSTRUCTION = (
+    "SIMPLIFICATION & JARGON EXPLANATION REQUIREMENT:\n"
+    "- Explain the content in clear, everyday, beginner-friendly language without losing factual accuracy.\n"
+    "- Identify technical terms, acronyms, abbreviations, and specialized jargon used in the retrieved document excerpts and explain what each jargon/acronym means in plain, simple words (either inline on first mention or in a short **Key Terms & Jargon Explained** section), staying grounded in the document context and verified domain meanings."
+)
+
+
+def build_native_language_instruction(language_name: str) -> str:
+    """Return strict prompt instructions forcing the LLM to answer only in the user's native language."""
+    clean_lang = (language_name or "the user's language").strip()
+    return (
+        f"RESPONSE LANGUAGE REQUIREMENT ({clean_lang.upper()} — STRICT):\n"
+        f"- Answer ONLY in **{clean_lang}** (the user's native language and natural script).\n"
+        "- Do NOT switch into English prose (keep only exact document identifiers, technical acronyms/codes, and `[Source | Page]` citations intact).\n"
+        "- Stay 100% grounded in the provided document excerpts without fabricating facts.\n"
+        f"- GUARDRAIL FALLBACK: If you cannot understand the user's query or language reliably without guessing or hallucinating, output EXACTLY: \"{UNUNDERSTOOD_GUARDRAIL_MESSAGE}\""
+    )
 
 
 EVALUATIVE_KEYWORDS = [
@@ -107,7 +140,9 @@ _OVERVIEW_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:make\s+notes|study\s+guide|core\s+idea|central\s+theme|main\s+purpose|in\s+simple\s+words)\b",
+        r"\b(?:make\s+notes|study\s+guide|core\s+idea|central\s+theme|main\s+purpose|"
+        r"(?:in\s+)?(?:simple|easy|plain|layman(?:'s)?|basic)\s+(?:language|words?|terms?|english|way)|"
+        r"without\s+jargon|explain\s+jargons?)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -260,13 +295,17 @@ _HINGLISH_FRAME_RE = re.compile(
 
 _STYLE_CLAUSE_PATTERNS = [
     re.compile(
-        r"\b(?:in|into|to)\s+(?:(?:very|more|simple|easy|plain|proper|pure|roman|short|brief|detailed|bullet(?:ed)?)\s+)*"
-        r"(?:hinglish|hinglis|hindi|english|bullets?|bullet\s+points?|points?|words?|terms?|short|brief)\b",
+        r"\b(?:in|into|to)\s+(?:(?:very|more|simple|easy|plain|proper|pure|roman|short|brief|detailed|layman(?:'s)?|beginner(?:[- ]friendly)?|bullet(?:ed)?)\s+)*"
+        r"(?:hinglish|hinglis|hindi|english|language|bullets?|bullet\s+points?|points?|words?|terms?|way|manner|short|brief)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:hinglish|hinglis|hindi|english|short|brief|detail|details|bullet\s+points?|points?)\s+"
+        r"\b(?:hinglish|hinglis|hindi|english|short|brief|detail|details|simple|bullet\s+points?|points?)\s+"
         r"(?:me|mein|mai|ke\s+roop\s+me(?:in)?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:with\s+|and\s+|also\s+)?(?:explain(?:ing)?\s+)?(?:all\s+|the\s+)?jargons?\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -280,6 +319,13 @@ _STYLE_CLAUSE_PATTERNS = [
         re.IGNORECASE,
     ),
 ]
+
+_SIMPLE_LANGUAGE_RE = re.compile(
+    r"(?:\b(?:in\s+)?(?:simple|easy|plain|layman(?:'s)?|basic|beginner(?:[- ]friendly)?|non[- ]technical)\s+"
+    r"(?:language|words?|terms?|english|hinglish|way|manner|explanation)\b"
+    r"|\b(?:explain\s+(?:simply|like\s+i'?m\s+5|eli5)|simplify|without\s+jargon|jargons?\s+explained|explain\s+(?:the\s+)?jargons?|aasaan\s+(?:bhasha|words?)|simple\s+me(?:in)?)\b)",
+    re.IGNORECASE,
+)
 
 
 def is_error_or_refusal_message(content: str) -> bool:
@@ -309,7 +355,7 @@ def filter_substantive_history(history: Optional[list[dict]]) -> list[dict]:
 def is_pure_style_followup(query: str) -> bool:
     """
     Return True when a query is purely a language/style/format follow-up without a new external topic
-    (e.g., 'Explain in hinglish', 'Hinglish mein batao', 'Translate that into Hinglish', 'In simple words').
+    (e.g., 'Explain in hinglish', 'Explain in simple language', 'Hinglish mein batao', 'In simple words').
     """
     q_clean = (query or "").strip()
     if not q_clean:
@@ -319,7 +365,8 @@ def is_pure_style_followup(query: str) -> bool:
         _EXPLICIT_HINGLISH_RE.search(q_clean)
         or _EXPLICIT_HINDI_RE.search(q_clean)
         or _EXPLICIT_ENGLISH_RE.search(q_clean)
-        or re.search(r"\b(?:simple\s+words|bullet\s+points?|hinglish\s+me(?:in)?|short\s+me(?:in)?)\b", q_clean, re.IGNORECASE)
+        or _SIMPLE_LANGUAGE_RE.search(q_clean)
+        or re.search(r"\b(?:bullet\s+points?|hinglish\s+me(?:in)?|short\s+me(?:in)?)\b", q_clean, re.IGNORECASE)
     )
     if not has_modifier:
         return False
@@ -331,49 +378,34 @@ def is_pure_style_followup(query: str) -> bool:
     return len(residual_tokens) == 0
 
 
+def wants_simple_explanation(query: str) -> bool:
+    """Return True when the user requests simple/plain language or jargon explanations."""
+    return bool(query and _SIMPLE_LANGUAGE_RE.search(query))
+
+
 def detect_response_language(
     query: str,
     history: Optional[list[dict]] = None,
 ) -> ResponseLanguage:
     """
-    Detect desired response language:
-    - 'hinglish': Explicit Hinglish request OR natural Romanized Hinglish phrasing
-                  OR short continuation immediately following a Hinglish turn.
-    - 'hindi': Explicit request for Hindi script when not written in Romanized Hinglish.
-    - 'default': Standard English response.
+    Determine desired response language strictly from the current query:
+    - 'hinglish': ONLY when the user explicitly requests Hinglish (e.g. 'in hinglish', 'hinglish me').
+    - 'hindi': ONLY when the user explicitly requests Hindi script/language ('in hindi').
+    - 'default': Standard English (automatically switches back to English for English or unmarked queries,
+                 even right after an earlier Hinglish conversation turn).
     """
     q = (query or "").strip()
     if not q:
         return "default"
 
-    # Explicit English overrides history
     if _EXPLICIT_ENGLISH_RE.search(q) and not _EXPLICIT_HINGLISH_RE.search(q):
         return "default"
 
     if _EXPLICIT_HINGLISH_RE.search(q):
         return "hinglish"
 
-    hinglish_hits = _HINGLISH_LEXICON_RE.findall(q)
-    if len(hinglish_hits) >= 2 or _HINGLISH_FRAME_RE.search(q):
-        return "hinglish"
-
     if _EXPLICIT_HINDI_RE.search(q):
-        # If user wrote the request in Hinglish ("hindi me batao", "hindi mein samjhao"),
-        # prefer Romanized Hinglish unless Devanagari/script was specifically requested.
-        if re.search(r"\b(?:script|devanagari|shudh|unicode)\b", q, re.IGNORECASE):
-            return "hindi"
-        if re.search(r"\b(?:me|mein|mai|batao|samjhao|karo|do)\b", q, re.IGNORECASE):
-            return "hinglish"
         return "hindi"
-
-    # Preserve Hinglish mode on immediate style/short follow-ups (e.g., "aur detail?", "more details")
-    if history and (is_pure_style_followup(q) or len(q.split()) <= 5):
-        for msg in reversed(history[-4:]):
-            if str(msg.get("role", "")).lower() == "user":
-                prev_q = str(msg.get("content") or "").strip()
-                if prev_q:
-                    return detect_response_language(prev_q, history=None)
-                break
 
     return "default"
 
@@ -381,14 +413,345 @@ def detect_response_language(
 def get_language_instruction(
     query: str,
     history: Optional[list[dict]] = None,
+    native_language: Optional[str] = None,
+    english_query: Optional[str] = None,
 ) -> str:
-    """Return strict LLM prompt instruction block matching the detected response language."""
+    """Return strict LLM prompt instruction block matching requested language and simplification mode."""
     lang = detect_response_language(query, history=history)
+    parts: list[str] = []
     if lang == "hinglish":
-        return HINGLISH_RESPONSE_INSTRUCTION
-    if lang == "hindi":
-        return HINDI_RESPONSE_INSTRUCTION
-    return ""
+        parts.append(HINGLISH_RESPONSE_INSTRUCTION)
+    elif lang == "hindi":
+        parts.append(HINDI_RESPONSE_INSTRUCTION)
+    elif native_language and native_language.strip().lower() not in ("", "default", "english", "hinglish"):
+        parts.append(build_native_language_instruction(native_language))
+    else:
+        parts.append(ENGLISH_RESPONSE_INSTRUCTION)
+
+    if wants_simple_explanation(query) or (english_query and wants_simple_explanation(english_query)):
+        parts.append(SIMPLE_LANGUAGE_INSTRUCTION)
+
+    return "\n\n".join(parts)
+
+
+# ==============================================================================
+# Multilingual Understanding, Translation & Unintelligible Query Guardrail
+# ==============================================================================
+
+_UNICODE_SCRIPT_RANGES: list[tuple[int, int, str]] = [
+    (0x0900, 0x097F, "Hindi"),
+    (0x0980, 0x09FF, "Bengali"),
+    (0x0A00, 0x0A7F, "Punjabi"),
+    (0x0A80, 0x0AFF, "Gujarati"),
+    (0x0B00, 0x0B7F, "Oriya"),
+    (0x0B80, 0x0BFF, "Tamil"),
+    (0x0C00, 0x0C7F, "Telugu"),
+    (0x0C80, 0x0CFF, "Kannada"),
+    (0x0D00, 0x0D7F, "Malayalam"),
+    (0x0600, 0x06FF, "Arabic"),
+    (0x0400, 0x04FF, "Russian"),
+    (0x3040, 0x30FF, "Japanese"),
+    (0xAC00, 0xD7AF, "Korean"),
+    (0x4E00, 0x9FFF, "Chinese"),
+    (0x0E00, 0x0E7F, "Thai"),
+    (0x0370, 0x03FF, "Greek"),
+    (0x0590, 0x05FF, "Hebrew"),
+]
+
+_NON_ENGLISH_LATIN_MARKERS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"[¿¡]|(?:\b(?:qué|cuáles|cuales|cómo|dónde|quién|cuánto|explica|resumen|habilidades|proyectos|este\s+documento)\b)", re.IGNORECASE), "Spanish"),
+    (re.compile(r"(?:\b(?:qu'est[- ]ce|quels|quelles|comment|pourquoi|résumé|compétences|expliquez|ce\s+document)\b)|[œç]", re.IGNORECASE), "French"),
+    (re.compile(r"(?:\b(?:was\s+ist|welche|warum|erkläre|zusammenfassung|fähigkeiten|dieses\s+dokument)\b)|ß", re.IGNORECASE), "German"),
+    (re.compile(r"(?:\b(?:quais|qual\s+[ée]|sobre\s+o|o\s+que\s+[ée]|resumo|explique|este\s+documento)\b)|[ãõ]", re.IGNORECASE), "Portuguese"),
+    (re.compile(r"(?:\b(?:che\s+cos['’]?[èe]|cosa\s+[èe]|spiega|riassunto|questo\s+documento)\b)", re.IGNORECASE), "Italian"),
+]
+
+_MULTILINGUAL_OVERVIEW_FALLBACK_MAP: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"(?:सारांश|किस\s*बारे|क्या\s*है|विषय|मुख्य\s*बिंदु|पूरा\s*विवरण|संक्षेप)"), "Summarize all main topics in this document"),
+    (re.compile(r"(?:\bresumen\b|de\s+qué\s+trata|qué\s+es\s+esto|temas\s+principales)", re.IGNORECASE), "Summarize all main topics in this document"),
+    (re.compile(r"(?:\brésumé\b|de\s+quoi\s+parle|qu'est[- ]ce\s+que\s+c'est)", re.IGNORECASE), "Summarize all main topics in this document"),
+    (re.compile(r"(?:\bzusammenfassung\b|worum\s+geht\s+es|was\s+ist\s+das)", re.IGNORECASE), "Summarize all main topics in this document"),
+    (re.compile(r"(?:\bresumo\b|sobre\s+o\s+que\s+[ée]|o\s+que\s+[ée]\s+isso)", re.IGNORECASE), "Summarize all main topics in this document"),
+    (re.compile(r"(?:\briassunto\b|di\s+cosa\s+parla|cos['’]?[èe])", re.IGNORECASE), "Summarize all main topics in this document"),
+]
+
+_KEYBOARD_SMASH_RE = re.compile(r"(?:asdfg|qwert|zxcvb|hjkl|poiuy|lkjhg|mnbvc)", re.IGNORECASE)
+_COMMON_ENGLISH_HINTS_RE = re.compile(
+    r"\b(?:"
+    r"the|a|an|is|are|was|were|be|been|being|have|has|had|do|does|did|"
+    r"will|would|shall|should|can|could|may|might|must|"
+    r"of|in|to|for|with|on|at|from|by|about|as|into|like|through|after|over|between|out|before|under|"
+    r"i|me|my|we|our|you|your|he|him|his|she|her|it|its|they|them|their|"
+    r"this|that|these|those|what|which|who|whom|whose|where|when|why|how|"
+    r"all|any|both|each|few|more|most|other|some|such|no|not|only|same|so|than|too|very|"
+    r"and|but|if|or|because|until|while|"
+    r"hi|hello|hey|thanks|thank|good|bad|great|ok|okay|yes|please|help|"
+    r"summarize|summary|explain|describe|list|find|show|give|check|compare|analyze|evaluate|define|"
+    r"document|doc|pdf|file|report|resume|cv|page|section|module|topic|topics|details|"
+    r"skills|experience|education|project|projects|candidate|engineering|pump|motor|valve|heat|exchanger|"
+    r"temperature|pressure|flow|rate|efficiency|error|issue|problem|cause|solution|steps|table|row|cost|price|total"
+    r")\b",
+    re.IGNORECASE,
+)
+_TRANSLATION_CACHE: dict[str, "MultilingualAnalysis"] = {}
+_TRANSLATION_CACHE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class MultilingualAnalysis:
+    understood: bool
+    detected_language: str
+    english_query: str
+    is_native_non_english: bool = False
+
+
+def is_unintelligible_query(query: str) -> bool:
+    """
+    Fast deterministic filter for gibberish, keyboard smashes, corrupted mojibake,
+    or pure punctuation queries that cannot be understood reliably.
+    """
+    q = (query or "").strip()
+    if not q:
+        return True
+    if q.count("\ufffd") >= 2:
+        return True
+
+    # Must contain at least one letter or digit (any Unicode script)
+    alnum_chars = [ch for ch in q if unicodedata.category(ch)[0] in ("L", "N")]
+    if not alnum_chars:
+        return True
+
+    # Single repeated character spam (e.g., "aaaaaaa", "xxxxxx", "1111111")
+    compact = "".join(alnum_chars).lower()
+    if len(compact) >= 6 and len(set(compact)) <= 2:
+        return True
+
+    # Pure lowercase Latin keyboard smash / unpronounceable consonant strings
+    if all(ord(c) < 128 for c in q):
+        words = re.findall(r"[A-Za-z]+", q)
+        if words:
+            if any(_KEYBOARD_SMASH_RE.search(w) and w.islower() and len(w) >= 6 for w in words):
+                return True
+            if all(
+                w.islower() and len(w) >= 7 and not any(v in w for v in "aeiouy")
+                for w in words
+            ):
+                return True
+
+    return False
+
+
+def detect_query_script_language(query: str) -> Optional[str]:
+    """Deterministically identify non-English script or unambiguous Latin-language markers."""
+    q = (query or "").strip()
+    if not q:
+        return None
+
+    counts: dict[str, int] = {}
+    for ch in q:
+        cp = ord(ch)
+        if cp < 128:
+            continue
+        for start, end, lang_name in _UNICODE_SCRIPT_RANGES:
+            if start <= cp <= end:
+                counts[lang_name] = counts.get(lang_name, 0) + 1
+                break
+    if counts:
+        return max(counts, key=lambda k: counts[k])
+
+    for pat, lang_name in _NON_ENGLISH_LATIN_MARKERS:
+        if pat.search(q):
+            return lang_name
+    return None
+
+
+def needs_multilingual_translation(query: str) -> bool:
+    """Return True when query likely uses a non-English language requiring translation for retrieval."""
+    q = (query or "").strip()
+    if not q:
+        return False
+
+    # Pure non-ASCII characters (ignoring common punctuation/currency symbols like ₹, °, ², —, ’)
+    has_non_ascii_letters = any(
+        ord(ch) > 127 and unicodedata.category(ch)[0] == "L"
+        for ch in q
+    )
+    if has_non_ascii_letters:
+        return True
+
+    if any(pat.search(q) for pat, _ in _NON_ENGLISH_LATIN_MARKERS):
+        return True
+
+    # Romanized Hinglish phrasing without explicit English keywords may also need retrieval translation
+    if not _EXPLICIT_HINGLISH_RE.search(q):
+        hinglish_hits = _HINGLISH_LEXICON_RE.findall(q)
+        if len(hinglish_hits) >= 2 or _HINGLISH_FRAME_RE.search(q):
+            return True
+
+    # Pure ASCII multi-word text lacking common English words may be an unaccented non-English language or gibberish
+    ascii_words = re.findall(r"[A-Za-z]{2,}", q)
+    if len(ascii_words) >= 2 and not _COMMON_ENGLISH_HINTS_RE.search(q) and not _EXPLICIT_HINGLISH_RE.search(q):
+        return True
+
+    return False
+
+
+def _deterministic_multilingual_fallback(query: str, script_lang: Optional[str]) -> MultilingualAnalysis:
+    """Fallback when LLM translator is unavailable or unconfigured."""
+    # Hinglish phrased queries still keep English output per user rule
+    is_hinglish_phrased = bool(_HINGLISH_LEXICON_RE.findall(query) or _HINGLISH_FRAME_RE.search(query))
+    if is_hinglish_phrased and not script_lang:
+        return MultilingualAnalysis(
+            understood=True,
+            detected_language="English",
+            english_query=query,
+            is_native_non_english=False,
+        )
+
+    for pat, en_equiv in _MULTILINGUAL_OVERVIEW_FALLBACK_MAP:
+        if pat.search(query):
+            ascii_tokens = " ".join(re.findall(r"[A-Za-z0-9_-]{2,}", query))
+            en_text = f"{en_equiv} {ascii_tokens}".strip()
+            return MultilingualAnalysis(
+                understood=True,
+                detected_language=script_lang or "Native",
+                english_query=en_text,
+                is_native_non_english=bool(script_lang),
+            )
+
+    if script_lang:
+        ascii_tokens = re.findall(r"[A-Za-z0-9_-]{2,}", query)
+        if ascii_tokens:
+            return MultilingualAnalysis(
+                understood=True,
+                detected_language=script_lang,
+                english_query=" ".join(ascii_tokens),
+                is_native_non_english=True,
+            )
+
+    return MultilingualAnalysis(
+        understood=False,
+        detected_language=script_lang or "Unknown",
+        english_query="",
+        is_native_non_english=True,
+    )
+
+
+def translate_and_understand_query(
+    query: str,
+    translator_llm=None,
+) -> MultilingualAnalysis:
+    """
+    Analyze and translate a non-English user query to English for retrieval while identifying
+    its native language, or return understood=False if the query/language cannot be understood.
+    """
+    q = (query or "").strip()
+    if is_unintelligible_query(q):
+        return MultilingualAnalysis(understood=False, detected_language="Unknown", english_query="")
+
+    if not needs_multilingual_translation(q):
+        return MultilingualAnalysis(
+            understood=True,
+            detected_language="English",
+            english_query=q,
+            is_native_non_english=False,
+        )
+
+    with _TRANSLATION_CACHE_LOCK:
+        cached = _TRANSLATION_CACHE.get(q)
+        if cached is not None:
+            return cached
+
+    script_lang = detect_query_script_language(q)
+
+    # Check if usable LLM credentials exist (or explicit mock LLM supplied)
+    llm = translator_llm
+    if llm is None:
+        try:
+            from app.core.config import settings
+            from langchain_openai import ChatOpenAI
+
+            key = (settings.active_llm_api_key or "").strip()
+            if key and not key.startswith(("nvapi-your", "your-", "sk-or-your")):
+                kwargs = {}
+                if "nvidia" in settings.active_llm_base_url:
+                    kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+                llm = ChatOpenAI(
+                    model=settings.LLM_MODEL,
+                    api_key=key,
+                    base_url=settings.active_llm_base_url,
+                    temperature=0.0,
+                    max_tokens=120,
+                    request_timeout=12,
+                    **kwargs,
+                )
+        except Exception:
+            llm = None
+
+    result: Optional[MultilingualAnalysis] = None
+    if llm is not None:
+        prompt = (
+            "You are a strict multilingual query analyzer for a document QA system.\n"
+            "Inspect the user query below:\n"
+            "1. If the query is gibberish, nonsensical, corrupted text, or in a language/dialect you CANNOT clearly understand -> output EXACTLY:\n"
+            "STATUS:UNUNDERSTOOD\n"
+            "2. Otherwise output strictly these 3 lines:\n"
+            "STATUS:OK\n"
+            "LANG:<English name of the query language, e.g. Hindi, Spanish, French, Tamil, German, Hinglish, English>\n"
+            "EN:<faithful English translation preserving all proper nouns, technical terms, numbers, and document intent>\n\n"
+            f"Query: {q[:500]}"
+        )
+        try:
+            resp = llm.invoke(prompt)
+            raw = (getattr(resp, "content", None) or str(resp or "")).strip()
+            upper = raw.upper()
+            if "STATUS:UNUNDERSTOOD" in upper:
+                result = MultilingualAnalysis(
+                    understood=False,
+                    detected_language=script_lang or "Unknown",
+                    english_query="",
+                    is_native_non_english=True,
+                )
+            elif "STATUS:OK" in upper:
+                lang_match = re.search(r"^LANG:\s*(.+)$", raw, re.IGNORECASE | re.MULTILINE)
+                en_match = re.search(r"^EN:\s*(.+)$", raw, re.IGNORECASE | re.MULTILINE)
+                detected = (lang_match.group(1).strip() if lang_match else (script_lang or "English"))
+                en_text = (en_match.group(1).strip() if en_match else "")
+                if en_text:
+                    # Hinglish phrasing without explicit 'in hinglish' still answers in English
+                    is_hinglish_detected = detected.lower() == "hinglish"
+                    effective_lang = "English" if (is_hinglish_detected and not _EXPLICIT_HINGLISH_RE.search(q)) else detected
+                    is_non_eng = effective_lang.lower() not in ("english", "hinglish", "default")
+                    result = MultilingualAnalysis(
+                        understood=True,
+                        detected_language=effective_lang,
+                        english_query=en_text,
+                        is_native_non_english=is_non_eng,
+                    )
+        except Exception:
+            result = None
+
+    if result is None:
+        result = _deterministic_multilingual_fallback(q, script_lang)
+
+    with _TRANSLATION_CACHE_LOCK:
+        if len(_TRANSLATION_CACHE) >= 256:
+            _TRANSLATION_CACHE.clear()
+        _TRANSLATION_CACHE[q] = result
+
+    return result
+
+
+def is_ununderstood_guardrail_response(answer: str) -> bool:
+    """Detect if the LLM returned the Tarun ununderstood-query guardrail marker/phrase."""
+    low = (answer or "").strip().lower()
+    if not low:
+        return False
+    return (
+        "guardrails defined by tarun" in low
+        or "ununderstood_query" in low
+        or "not able to understand the query due to my guardrails" in low
+    )
 
 
 @dataclass(frozen=True)
@@ -405,6 +768,7 @@ class QueryIntent:
     has_doc_signal: bool
     is_style_followup: bool = False
     response_language: ResponseLanguage = "default"
+    wants_simple_language: bool = False
 
 
 def detect_prompt_injection(query: str) -> bool:
@@ -502,6 +866,7 @@ def classify_query_intent(
         has_doc_signal=has_doc_signal,
         is_style_followup=style_followup,
         response_language=resp_lang,
+        wants_simple_language=wants_simple_explanation(q_clean),
     )
 
 
@@ -527,11 +892,11 @@ def build_search_query(
         enriched = " ".join(p for p in parts if p).strip()
         return (enriched or question), True
 
-    # Strip trailing style modifiers ("in hinglish", "hinglish me") from query text before retrieval
+    # Strip style/language modifiers ("in hinglish", "in simple language") before retrieval
     retrieval_q = question
-    if intent.response_language in ("hinglish", "hindi"):
+    if intent.response_language in ("hinglish", "hindi") or intent.wants_simple_language:
         cleaned_q = question
-        for pat in _STYLE_CLAUSE_PATTERNS[:2]:
+        for pat in _STYLE_CLAUSE_PATTERNS[:3]:
             cleaned_q = pat.sub(" ", cleaned_q)
         cleaned_q = re.sub(r"\s+", " ", cleaned_q).strip()
         if cleaned_q:

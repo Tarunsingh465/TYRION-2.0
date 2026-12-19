@@ -18,6 +18,7 @@
    - [7. Conversational Greeting Service](#7-conversational-greeting-service)
    - [8. Safety Guardrails & Dynamic Out-of-Scope Override](#8-safety-guardrails--dynamic-out-of-scope-override)
    - [9. Interactive Streamlit Web UI](#9-interactive-streamlit-web-ui)
+   - [10. Multilingual Native-Language Q&A, Hinglish Control & Guardrails](#10-multilingual-native-language-qa-hinglish-control--guardrails)
 4. [Bugs Identified & Fixed](#-bugs-identified--fixed)
 5. [Environment Configuration Reference](#-environment-configuration-reference)
 6. [API Endpoints Reference](#-api-endpoints-reference)
@@ -180,6 +181,16 @@ Traditional RAG models fail when asked: *"Should I hire him?"* because resumes d
 - **Sidebar**: Multi-file uploader supporting 13 file formats, document indexing feedback (chunks created, files indexed), and clear chat history button.
 - **Chat Feed**: Clean chat bubbles, loading spinners, real-time error banners, and clickable **Source Attribution** showing the file name and page number for every fact cited.
 
+### 10. Multilingual Native-Language Q&A, Hinglish Control & Guardrails
+- **Cross-Lingual Retrieval + Native-Language Answering**: `query_understanding.py` detects non-English scripts (`detect_query_script_language`), Latin-language markers, and unaccented non-English phrasing (`needs_multilingual_translation`), then runs `translate_and_understand_query()` to pass a faithful English `retrieval_query` through `ChatService`, `RagService`, and `RAGChain` while locking the response directive strictly to the user's `native_language`.
+- **Unicode-Aware BM25 Tokenization**: `app/retrieval/bm25.py` uses `unicodedata` (`L`, `N`, `M` categories) so Indic vowel/combining marks (e.g., Devanagari `"डॉक्यूमेंट"`) and accented Latin words remain intact alongside hyphenated technical codes (`i5-4440`, `iso-9001`, `4-20ma`).
+- **Strict Language Mode Switching & Jargon Explainer**:
+  - Defaults to **English**, automatically recovering back to English right after a Hinglish turn or when Hinglish phrases appear without an explicit Hinglish directive.
+  - Emits **Romanized Hinglish** (Latin script only, zero Devanagari, preserving English technical nouns) **only** when explicitly requested (`"in hinglish"`, `"hinglish me"`, etc.).
+  - Explains document jargon and technical acronyms in plain terms when simple language is requested.
+- **Anti-Hallucination Tarun Guardrail**: Unintelligible text (`is_unintelligible_query`), translator `STATUS:UNUNDERSTOOD`, or LLM refusal-to-guess responses return cleanly without hallucinating:
+  `"Please use English — I'm not able to understand the query due to my guardrails defined by Tarun."`
+
 ---
 
 ## 🐛 Bugs Identified & Fixed
@@ -202,6 +213,8 @@ Traditional RAG models fail when asked: *"Should I hire him?"* because resumes d
 | **14** | `ingest_service.py` | Missing null check on `file.filename` | Empty file uploads caused server 500 error | Added explicit 400 validation error |
 | **15** | `main.py` / `routes.py` | Duplicate `/health` route definition | Route collision | Centralized health check under `/api/v1/health` |
 | **16** | `run.py` | Lack of socket permission guidance | `[WinError 10013]` when port 8000 was active | Port cleanup and documented standalone running commands |
+| **17** | `bm25.py` | Regex token matching split Devanagari/Indic combining marks | Broken BM25 sparse search on non-ASCII native queries | Replaced tokenizer with `unicodedata` (`L`, `N`, `M`) segmentation preserving Unicode words and ASCII hyphenated codes |
+| **18** | `prompts.py` / `query_understanding.py` | Hinglish sample text in base prompt & no ununderstood-language fallback | Hinglish leaked into English turns; unrecognized queries risked guessing | Removed Hinglish leakage from `RAG_PROMPT`, added strict English auto-switch, multilingual translation routing, and the Tarun ununderstood-query guardrail |
 
 ---
 

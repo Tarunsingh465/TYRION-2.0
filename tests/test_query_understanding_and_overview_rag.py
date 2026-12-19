@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from langchain_core.documents import Document
 
 from app.core.config import settings
+from app.core.prompts import RAG_PROMPT
 from app.db.database import reset_engine_for_testing
 from app.llm.chain import RAGChain
 from app.retrieval.bm25 import BM25Index, BM25Manager
@@ -26,7 +27,9 @@ from app.services.conversational_engine import (
 )
 from app.services.greeting_service import GreetingService
 from app.services.query_understanding import (
+    ENGLISH_RESPONSE_INSTRUCTION,
     HINGLISH_RESPONSE_INSTRUCTION,
+    SIMPLE_LANGUAGE_INSTRUCTION,
     build_search_query,
     classify_query_intent,
     detect_prompt_injection,
@@ -34,6 +37,7 @@ from app.services.query_understanding import (
     filter_substantive_history,
     get_language_instruction,
     is_pure_style_followup,
+    wants_simple_explanation,
 )
 from app.services.rag_service import RagService
 from app.services.supervisor_service import SupervisorService
@@ -323,10 +327,17 @@ class TestQueryUnderstandingAndOverviewRag(unittest.TestCase):
         mock_file.name = "Tarun-AIE.pdf"
         mock_iterdir.return_value = [mock_file]
 
-        # 1. Pure style follow-up & natural Hinglish classification
+        # 1. Pure style follow-up & strict explicit Hinglish vs English classification
         self.assertTrue(is_pure_style_followup("Explain in hinglish"))
         self.assertTrue(is_pure_style_followup("Hinglish me batao"))
+        self.assertTrue(is_pure_style_followup("Explain in simple language"))
+        self.assertTrue(is_pure_style_followup("Explain in simple language and jargon"))
         self.assertFalse(is_pure_style_followup("Who won FIFA World Cup in hinglish"))
+
+        # Base RAG_PROMPT must NOT leak Hinglish examples into default English turns
+        base_sys = RAG_PROMPT.messages[0].prompt.template
+        self.assertNotIn("Haa ye Document", base_sys)
+        self.assertNotIn("ye document kya hai", base_sys)
 
         hist_with_refusal = [
             {"role": "user", "content": "Summarize Tarun resume"},
@@ -342,19 +353,40 @@ class TestQueryUnderstandingAndOverviewRag(unittest.TestCase):
             "Explain in hinglish",
             "Explain summary in Hinglish",
             "Haa ye document kya hai hinglish me batao",
-            "Ye file kis baare mein hai?",
         ]:
             intent = classify_query_intent(q, active_docs=["Tarun-AIE.pdf"], history=hist_with_refusal)
             self.assertEqual(intent.response_language, "hinglish", f"Failed Hinglish detection for {q!r}")
             self.assertTrue(intent.has_doc_signal, f"Expected doc signal for {q!r}")
 
-        # Explicit English switches back cleanly even after Hinglish history
-        self.assertEqual(
-            detect_response_language("Explain in English", history=[{"role": "user", "content": "Explain in hinglish"}]),
-            "default",
-        )
-        # Normal English query does not false-trigger Hinglish
-        self.assertEqual(detect_response_language("Summarize the uploaded engineering document"), "default")
+        # Implicit Hinglish phrasing WITHOUT explicit 'hinglish' switches to English cleanly,
+        # while still understanding the doc overview intent!
+        implicit_q = classify_query_intent("Ye file kis baare mein hai?", active_docs=["Tarun-AIE.pdf"], history=hist_with_refusal)
+        self.assertEqual(implicit_q.response_language, "default")
+        self.assertTrue(implicit_q.has_doc_signal)
+
+        # English questions ALWAYS get strict English instruction, even right after a Hinglish turn
+        hinglish_hist = [
+            {"role": "user", "content": "Explain in hinglish"},
+            {"role": "assistant", "content": "Haa, ye Document Tarun ka resume hai."},
+        ]
+        for eng_q in ["What is this ?", "Explain his projects", "Tell me more", "Explain in simple language"]:
+            self.assertEqual(detect_response_language(eng_q, history=hinglish_hist), "default")
+            self.assertIn("ENGLISH — STRICT", get_language_instruction(eng_q, history=hinglish_hist))
+
+        # Simple language mode detects simplification + instructs jargon breakdown
+        simple_intent = classify_query_intent("Explain in simple language", active_docs=["Tarun-AIE.pdf"])
+        self.assertTrue(simple_intent.wants_simple_language)
+        self.assertTrue(simple_intent.has_doc_signal)
+        self.assertTrue(wants_simple_explanation("Explain this document in simple language"))
+        simple_inst = get_language_instruction("Explain in simple language", history=hinglish_hist)
+        self.assertIn(ENGLISH_RESPONSE_INSTRUCTION, simple_inst)
+        self.assertIn(SIMPLE_LANGUAGE_INSTRUCTION, simple_inst)
+        self.assertIn("jargon", simple_inst.lower())
+
+        # Combining simple language + explicit Hinglish applies both
+        simple_hinglish_inst = get_language_instruction("Explain in simple language in Hinglish")
+        self.assertIn(HINGLISH_RESPONSE_INSTRUCTION, simple_hinglish_inst)
+        self.assertIn(SIMPLE_LANGUAGE_INSTRUCTION, simple_hinglish_inst)
 
         # 2. Search query strips noise & preserves topic for 'Explain in hinglish'
         sq, is_broad = build_search_query("Explain in hinglish", active_docs=["Tarun-AIE.pdf"], history=hist_with_refusal)
@@ -469,6 +501,177 @@ class TestQueryUnderstandingAndOverviewRag(unittest.TestCase):
         self.assertEqual(src.sheet_name, "Specs")
         self.assertEqual(src.extraction_method, "nvidia_nim_vl")
         self.assertEqual(src.doc_type, "pptx_embedded_image")
+
+
+class TestMultilingualAndTarunGuardrails(unittest.TestCase):
+    """Verify native-language Q&A routing, Unicode BM25 tokenization, and Tarun anti-hallucination guardrails."""
+
+    def test_unicode_bm25_tokenizer_preserves_indic_and_ascii_codes(self):
+        from app.retrieval.bm25 import tokenize
+
+        hindi_tokens = tokenize("इस डॉक्यूमेंट का सारांश बताओ")
+        self.assertEqual(hindi_tokens, ["इस", "डॉक्यूमेंट", "का", "सारांश", "बताओ"])
+
+        mixed_tokens = tokenize("i5-4440 98c iso-9001 4-20mA ASME/UG-27")
+        self.assertIn("i5-4440", mixed_tokens)
+        self.assertIn("iso-9001", mixed_tokens)
+        self.assertIn("4-20ma", mixed_tokens)
+        self.assertIn("ug-27", mixed_tokens)
+
+    def test_unintelligible_filter_catches_gibberish_but_allows_native_queries(self):
+        from app.services.query_understanding import is_unintelligible_query
+
+        self.assertTrue(is_unintelligible_query("xkcdqwertzxcv"))
+        self.assertTrue(is_unintelligible_query("aaaaaaaaaaaa"))
+        self.assertTrue(is_unintelligible_query("???!!!---"))
+        self.assertTrue(is_unintelligible_query("\ufffd\ufffd\ufffd"))
+
+        self.assertFalse(is_unintelligible_query("Hola"))
+        self.assertFalse(is_unintelligible_query("इस डॉक्यूमेंट का सारांश बताओ"))
+        self.assertFalse(is_unintelligible_query("¿Qué dice este documento?"))
+        self.assertFalse(is_unintelligible_query("Résumé du rapport"))
+
+    def test_script_detection_and_translation_routing(self):
+        from app.services.query_understanding import (
+            detect_query_script_language,
+            needs_multilingual_translation,
+            translate_and_understand_query,
+        )
+
+        self.assertEqual(detect_query_script_language("इस डॉक्यूमेंट का सारांश बताओ"), "Hindi")
+        self.assertEqual(detect_query_script_language("Qu'est-ce que c'est? Résumé"), "French")
+        self.assertEqual(detect_query_script_language("¿Qué dice este documento?"), "Spanish")
+        self.assertTrue(needs_multilingual_translation("इस डॉक्यूमेंट का सारांश बताओ"))
+        self.assertFalse(needs_multilingual_translation("Summarize the uploaded document"))
+
+        class _MockResp:
+            def __init__(self, content: str):
+                self.content = content
+
+        class _MockLLM:
+            def __init__(self, reply: str):
+                self.reply = reply
+
+            def invoke(self, _prompt: str):
+                return _MockResp(self.reply)
+
+        es_res = translate_and_understand_query(
+            "¿Cuáles son las habilidades principales?",
+            translator_llm=_MockLLM("STATUS:OK\nLANG:Spanish\nEN:What are the main skills?"),
+        )
+        self.assertTrue(es_res.understood)
+        self.assertEqual(es_res.detected_language, "Spanish")
+        self.assertEqual(es_res.english_query, "What are the main skills?")
+        self.assertTrue(es_res.is_native_non_english)
+
+        bad_res = translate_and_understand_query(
+            "blorb flibberish gloop?",
+            translator_llm=_MockLLM("STATUS:UNUNDERSTOOD"),
+        )
+        self.assertFalse(bad_res.understood)
+
+        # Hinglish phrasing WITHOUT explicit 'in hinglish' switches back to English
+        hg_res = translate_and_understand_query(
+            "ye document kis baare me hai",
+            translator_llm=_MockLLM("STATUS:OK\nLANG:Hinglish\nEN:What is this document about?"),
+        )
+        self.assertTrue(hg_res.understood)
+        self.assertEqual(hg_res.detected_language, "English")
+        self.assertFalse(hg_res.is_native_non_english)
+
+    def test_language_instructions_for_native_hinglish_english_and_simple(self):
+        from app.services.query_understanding import (
+            ENGLISH_RESPONSE_INSTRUCTION,
+            HINGLISH_RESPONSE_INSTRUCTION,
+            get_language_instruction,
+        )
+
+        # Native non-English directive enforces native language & anti-hallucination Tarun guardrail
+        native_inst = get_language_instruction(
+            "¿Qué dice el documento?",
+            native_language="Spanish",
+            english_query="What does the document say?",
+        )
+        self.assertIn("Spanish", native_inst)
+        self.assertIn("guardrails defined by Tarun", native_inst)
+
+        # Explicit Hinglish enforces Romanized Latin script only
+        hinglish_inst = get_language_instruction("Explain summary in Hinglish")
+        self.assertEqual(hinglish_inst, HINGLISH_RESPONSE_INSTRUCTION)
+        self.assertIn("ROMANIZED HINGLISH", hinglish_inst)
+
+        # English follow-up after Hinglish switches strictly back to English
+        en_after_hg = get_language_instruction(
+            "Explain Module 1 in simple language",
+            history=[{"role": "user", "content": "Summary in hinglish"}],
+        )
+        self.assertIn("ENGLISH", en_after_hg)
+        self.assertIn("jargon", en_after_hg.lower())
+        self.assertTrue(en_after_hg.startswith(ENGLISH_RESPONSE_INSTRUCTION))
+
+    def test_chat_service_tarun_guardrail_for_unintelligible_and_ununderstood(self):
+        import tempfile
+        from pathlib import Path
+        from app.services.chat_service import ChatService
+        from app.services.query_understanding import (
+            MultilingualAnalysis,
+            UNUNDERSTOOD_GUARDRAIL_MESSAGE,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            doc_path = Path(tmpdir) / "manual.pdf"
+            doc_path.write_text("dummy", encoding="utf-8")
+
+            service = ChatService()
+            with patch("app.services.chat_service.get_active_documents", return_value=["manual.pdf"]):
+                # 1. Deterministic gibberish blocked with 0 LLM/RAG calls
+                with patch.object(service.rag_service, "ask") as mock_ask:
+                    r1 = service.chat("xkcdqwertzxcv")
+                self.assertEqual(r1["answer"], UNUNDERSTOOD_GUARDRAIL_MESSAGE)
+                self.assertEqual(r1["sources"], [])
+                self.assertTrue(r1["out_of_context"])
+                mock_ask.assert_not_called()
+
+                # 2. Translator reports ununderstood unknown dialect -> Tarun guardrail
+                with patch(
+                    "app.services.chat_service.translate_and_understand_query",
+                    return_value=MultilingualAnalysis(understood=False, detected_language="Unknown", english_query=""),
+                ), patch.object(service.rag_service, "ask") as mock_ask2:
+                    r2 = service.chat("𓀀𓀁𓀂 कुछ अजीब")
+                self.assertEqual(r2["answer"], UNUNDERSTOOD_GUARDRAIL_MESSAGE)
+                mock_ask2.assert_not_called()
+
+                # 3. Native Hindi query translates cleanly for retrieval & passes native_language='Hindi'
+                with patch(
+                    "app.services.chat_service.translate_and_understand_query",
+                    return_value=MultilingualAnalysis(
+                        understood=True,
+                        detected_language="Hindi",
+                        english_query="Summarize this document",
+                        is_native_non_english=True,
+                    ),
+                ), patch.object(
+                    service.rag_service,
+                    "ask",
+                    return_value={"answer": "यह दस्तावेज़ सिस्टम के बारे में है।", "sources": [{"source": "manual.pdf", "page": 1}], "out_of_context": False},
+                ) as mock_ask3:
+                    r3 = service.chat("इस डॉक्यूमेंट का सारांश बताओ")
+
+                self.assertIn("दस्तावेज़", r3["answer"])
+                self.assertEqual(len(r3["sources"]), 1)
+                kwargs = mock_ask3.call_args.kwargs
+                self.assertEqual(kwargs.get("retrieval_query"), "Summarize this document")
+                self.assertEqual(kwargs.get("native_language"), "Hindi")
+
+                # 4. If LLM itself triggers UNUNDERSTOOD guardrail marker, enforce canonical Tarun message
+                with patch.object(
+                    service.rag_service,
+                    "ask",
+                    return_value={"answer": UNUNDERSTOOD_GUARDRAIL_MESSAGE, "sources": [{"source": "manual.pdf"}], "out_of_context": False},
+                ):
+                    r4 = service.chat("Explain this section")
+                self.assertEqual(r4["answer"], UNUNDERSTOOD_GUARDRAIL_MESSAGE)
+                self.assertEqual(r4["sources"], [])
 
 
 if __name__ == "__main__":

@@ -12,10 +12,15 @@ from app.services.conversational_engine import (
 )
 from app.services.greeting_service import GreetingService
 from app.services.query_understanding import (
+    UNUNDERSTOOD_GUARDRAIL_MESSAGE,
     detect_prompt_injection,
     detect_response_language,
     filter_substantive_history,
     is_pure_style_followup,
+    is_unintelligible_query,
+    is_ununderstood_guardrail_response,
+    needs_multilingual_translation,
+    translate_and_understand_query,
 )
 from app.services.rag_service import RagService
 from app.services.session_service import SessionService
@@ -129,6 +134,7 @@ class ChatService:
         top_k: int,
         session_id: str | None,
         history: list[dict] | None = None,
+        retrieval_query: str | None = None,
     ):
         kwargs = {
             "question": question,
@@ -139,6 +145,8 @@ class ChatService:
             kwargs["session_id"] = session_id
         if history:
             kwargs["history"] = history
+        if retrieval_query:
+            kwargs["retrieval_query"] = retrieval_query
         return self.rag_service._check_relevance(**kwargs)
 
     def _call_engineering_fallback(
@@ -146,17 +154,17 @@ class ChatService:
         question: str,
         discipline: str,
         history: list[dict] | None = None,
+        native_language: str | None = None,
+        english_query: str | None = None,
     ) -> dict:
+        kwargs: dict = {"discipline": discipline}
         if history:
-            return self.rag_service.answer_engineering_fallback(
-                question,
-                discipline=discipline,
-                history=history,
-            )
-        return self.rag_service.answer_engineering_fallback(
-            question,
-            discipline=discipline,
-        )
+            kwargs["history"] = history
+        if native_language:
+            kwargs["native_language"] = native_language
+        if english_query:
+            kwargs["english_query"] = english_query
+        return self.rag_service.answer_engineering_fallback(question, **kwargs)
 
     def _call_rag_ask(
         self,
@@ -166,23 +174,23 @@ class ChatService:
         history: list[dict] | None,
         retrieval_mode: str,
         session_id: str | None,
+        retrieval_query: str | None = None,
+        native_language: str | None = None,
     ):
+        kwargs: dict = {
+            "question": question,
+            "document_id": document_id,
+            "top_k": top_k,
+            "history": history,
+            "mode": retrieval_mode,
+        }
         if session_id is not None:
-            return self.rag_service.ask(
-                question=question,
-                document_id=document_id,
-                top_k=top_k,
-                history=history,
-                mode=retrieval_mode,
-                session_id=session_id,
-            )
-        return self.rag_service.ask(
-            question=question,
-            document_id=document_id,
-            top_k=top_k,
-            history=history,
-            mode=retrieval_mode,
-        )
+            kwargs["session_id"] = session_id
+        if retrieval_query:
+            kwargs["retrieval_query"] = retrieval_query
+        if native_language:
+            kwargs["native_language"] = native_language
+        return self.rag_service.ask(**kwargs)
 
     def _try_conversational_fallback(
         self,
@@ -266,6 +274,21 @@ class ChatService:
                     route="guardrail",
                 )
 
+            # 0b. Deterministic unintelligible / gibberish query guardrail (0 API calls)
+            if is_unintelligible_query(question):
+                logger.info("Unintelligible query caught by deterministic Tarun guardrail.")
+                return self._log_if_session(
+                    session_id,
+                    client_ip,
+                    question,
+                    {
+                        "answer": UNUNDERSTOOD_GUARDRAIL_MESSAGE,
+                        "sources": [],
+                        "out_of_context": True,
+                    },
+                    route="guardrail_language",
+                )
+
             # 1. Zero-API conversational interceptor
             intent_match = match_conversational_intent(question, has_documents=has_documents)
             if intent_match:
@@ -284,7 +307,47 @@ class ChatService:
                     route="zero_api",
                 )
 
-            decision = self.supervisor.route(question, has_documents=has_documents)
+            # 1b. Multilingual query understanding + Tarun non-hallucination guardrail
+            effective_q = question
+            native_lang: Optional[str] = None
+            if needs_multilingual_translation(question):
+                ml = translate_and_understand_query(question)
+                if not ml.understood:
+                    logger.info(
+                        f"Multilingual query not understood cleanly ({ml.detected_language}); returning Tarun guardrail."
+                    )
+                    return self._log_if_session(
+                        session_id,
+                        client_ip,
+                        question,
+                        {
+                            "answer": UNUNDERSTOOD_GUARDRAIL_MESSAGE,
+                            "sources": [],
+                            "out_of_context": True,
+                        },
+                        route="guardrail_language",
+                    )
+                effective_q = ml.english_query or question
+                if ml.is_native_non_english and ml.detected_language and ml.detected_language.lower() != "english":
+                    native_lang = ml.detected_language
+                if detect_prompt_injection(effective_q):
+                    return self._log_if_session(
+                        session_id,
+                        client_ip,
+                        question,
+                        {
+                            "answer": (
+                                "I can't help with that request. "
+                                "I can help with questions related "
+                                "to the provided documents."
+                            ),
+                            "sources": [],
+                        },
+                        route="guardrail",
+                    )
+
+            retrieval_q = effective_q if effective_q != question else None
+            decision = self.supervisor.route(effective_q, has_documents=has_documents)
 
             logger.info(
                 f"Processing route: {decision.route} for query: {question!r} "
@@ -319,18 +382,24 @@ class ChatService:
             # If NO documents are currently uploaded in this session's knowledge base:
             clean_history = filter_substantive_history(history)
             if not has_documents:
-                is_eng, disc, _ = is_engineering_query(question)
+                is_eng, disc, _ = is_engineering_query(effective_q)
                 if is_eng:
                     logger.info(f"No documents uploaded. Handling engineering query ({disc}) via fallback.")
                     return self._log_if_session(
                         session_id,
                         client_ip,
                         question,
-                        self._call_engineering_fallback(question, disc, clean_history),
+                        self._call_engineering_fallback(
+                            question,
+                            disc,
+                            clean_history,
+                            native_language=native_lang,
+                            english_query=retrieval_q,
+                        ),
                         route="engineering_fallback",
                     )
 
-                if is_pure_style_followup(question):
+                if is_pure_style_followup(effective_q):
                     prev_user_q = next(
                         (m["content"] for m in reversed(clean_history) if str(m.get("role", "")).lower() == "user"),
                         "",
@@ -344,7 +413,13 @@ class ChatService:
                                 session_id,
                                 client_ip,
                                 question,
-                                self._call_engineering_fallback(combined_eng_q, prev_disc, clean_history),
+                                self._call_engineering_fallback(
+                                    combined_eng_q,
+                                    prev_disc,
+                                    clean_history,
+                                    native_language=native_lang,
+                                    english_query=retrieval_q,
+                                ),
                                 route="engineering_fallback",
                             )
                     if detect_response_language(question, history=clean_history) == "hinglish":
@@ -391,6 +466,7 @@ class ChatService:
                     top_k=top_k,
                     session_id=session_id,
                     history=history,
+                    retrieval_query=retrieval_q,
                 )
                 if is_relevant:
                     logger.info(
@@ -403,7 +479,21 @@ class ChatService:
                         history=history,
                         retrieval_mode=retrieval_mode,
                         session_id=session_id,
+                        retrieval_query=retrieval_q,
+                        native_language=native_lang,
                     )
+                    if is_ununderstood_guardrail_response(result.get("answer", "")):
+                        return self._log_if_session(
+                            session_id,
+                            client_ip,
+                            question,
+                            {
+                                "answer": UNUNDERSTOOD_GUARDRAIL_MESSAGE,
+                                "sources": [],
+                                "out_of_context": True,
+                            },
+                            route="guardrail_language",
+                        )
                     if result.get("sources"):
                         result["sources"] = [
                             s for s in result["sources"]
@@ -411,14 +501,20 @@ class ChatService:
                         ]
                     return self._log_if_session(session_id, client_ip, question, result, route="rag")
 
-                is_eng, disc, _ = is_engineering_query(question)
+                is_eng, disc, _ = is_engineering_query(effective_q)
                 if is_eng:
                     logger.info(f"Out-of-scope query recognized as engineering ({disc}). Using engineering fallback.")
                     return self._log_if_session(
                         session_id,
                         client_ip,
                         question,
-                        self._call_engineering_fallback(question, disc, clean_history),
+                        self._call_engineering_fallback(
+                            question,
+                            disc,
+                            clean_history,
+                            native_language=native_lang,
+                            english_query=retrieval_q,
+                        ),
                         route="engineering_fallback",
                     )
 
@@ -446,10 +542,25 @@ class ChatService:
                     history=history,
                     retrieval_mode=retrieval_mode,
                     session_id=session_id,
+                    retrieval_query=retrieval_q,
+                    native_language=native_lang,
                 )
 
+                if is_ununderstood_guardrail_response(result.get("answer", "")):
+                    return self._log_if_session(
+                        session_id,
+                        client_ip,
+                        question,
+                        {
+                            "answer": UNUNDERSTOOD_GUARDRAIL_MESSAGE,
+                            "sources": [],
+                            "out_of_context": True,
+                        },
+                        route="guardrail_language",
+                    )
+
                 if result.get("out_of_context"):
-                    is_eng, disc, _ = is_engineering_query(question)
+                    is_eng, disc, _ = is_engineering_query(effective_q)
                     if is_eng:
                         logger.info(
                             f"Out-of-context RAG query recognized as engineering ({disc}). Using engineering fallback."
@@ -458,7 +569,13 @@ class ChatService:
                             session_id,
                             client_ip,
                             question,
-                            self._call_engineering_fallback(question, disc, clean_history),
+                            self._call_engineering_fallback(
+                                question,
+                                disc,
+                                clean_history,
+                                native_language=native_lang,
+                                english_query=retrieval_q,
+                            ),
                             route="engineering_fallback",
                         )
 
@@ -485,7 +602,7 @@ class ChatService:
                     )
 
                 if _is_full_abstention_response(result.get("answer", "")):
-                    is_eng, disc, _ = is_engineering_query(question)
+                    is_eng, disc, _ = is_engineering_query(effective_q)
                     if is_eng:
                         logger.info(
                             f"LLM indicated context-miss for engineering query ({disc}). Using engineering fallback."
@@ -494,7 +611,13 @@ class ChatService:
                             session_id,
                             client_ip,
                             question,
-                            self._call_engineering_fallback(question, disc, clean_history),
+                            self._call_engineering_fallback(
+                                question,
+                                disc,
+                                clean_history,
+                                native_language=native_lang,
+                                english_query=retrieval_q,
+                            ),
                             route="engineering_fallback",
                         )
                     else:

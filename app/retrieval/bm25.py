@@ -25,6 +25,7 @@ import json
 import math
 import re
 import threading
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
@@ -59,12 +60,28 @@ BM25_STORAGE_FILE = Path("data/.bm25_index.json")
 
 def tokenize(text: str) -> List[str]:
     """
-    Case-folds, strips punctuation, and extracts alphanumeric/technical tokens.
-    Preserves hyphenated terms, model codes, and numerical identifiers.
+    Case-folds, strips punctuation, and extracts Unicode-safe alphanumeric/technical tokens.
+    Preserves hyphenated/underscored technical codes (e.g. i5-4440, 98c, iso-9001) as well as
+    non-ASCII native-language words (including Indic combining marks).
     """
-    clean = text.lower()
-    # Match alphanumeric words, numbers, and technical tokens (e.g. i5-4440, 98c, iso-9001)
-    tokens = re.findall(r"[a-z0-9]+(?:[-_][a-z0-9]+)*", clean)
+    clean = (text or "").lower()
+    tokens: List[str] = []
+    cur: List[str] = []
+    n = len(clean)
+
+    for i, ch in enumerate(clean):
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "N", "M"):
+            cur.append(ch)
+        elif ch in ("-", "_") and cur and (i + 1) < n and unicodedata.category(clean[i + 1])[0] in ("L", "N", "M"):
+            cur.append(ch)
+        else:
+            if cur:
+                tokens.append("".join(cur))
+                cur.clear()
+    if cur:
+        tokens.append("".join(cur))
+
     return [t for t in tokens if t not in DEFAULT_STOPWORDS and len(t) > 1]
 
 

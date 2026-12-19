@@ -51,11 +51,14 @@ class RAGChain:
         history: list[dict] | None = None,
         mode: str = "hybrid",
         session_id: str | None = None,
+        search_question: str | None = None,
+        native_language: str | None = None,
     ):
         active_docs = self.retriever._get_active_documents(session_id=session_id)
         clean_history = filter_substantive_history(history)
-        intent = classify_query_intent(question, active_docs=active_docs, history=clean_history)
-        search_query, _ = build_search_query(question, active_docs=active_docs, history=clean_history)
+        eff_q = search_question or question
+        intent = classify_query_intent(eff_q, active_docs=active_docs, history=clean_history)
+        search_query, _ = build_search_query(eff_q, active_docs=active_docs, history=clean_history)
 
         use_overview = (
             mode == "hybrid"
@@ -96,7 +99,12 @@ class RAGChain:
             if history_lines:
                 chat_history = "\n".join(history_lines)
 
-        language_instruction = get_language_instruction(question, history=clean_history)
+        language_instruction = get_language_instruction(
+            question,
+            history=clean_history,
+            native_language=native_language,
+            english_query=eff_q,
+        )
         answer = self.chain.invoke(
             {
                 "context": context,

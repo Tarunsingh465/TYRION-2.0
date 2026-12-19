@@ -43,6 +43,7 @@ class RagService:
         top_k: int = 5,
         session_id: str | None = None,
         history: list[dict] | None = None,
+        retrieval_query: str | None = None,
     ):
         """
         Run a hybrid relevance check before invoking the full LLM chain.
@@ -70,10 +71,11 @@ class RagService:
             return False, 0.0, []
 
         clean_history = filter_substantive_history(history)
-        intent = classify_query_intent(question, active_docs=active_docs, history=clean_history)
+        eff_q = retrieval_query or question
+        intent = classify_query_intent(eff_q, active_docs=active_docs, history=clean_history)
         is_summary = intent.is_overview
         search_query, is_broad_query = self._get_search_query(
-            question, active_docs=active_docs, history=clean_history
+            eff_q, active_docs=active_docs, history=clean_history
         )
 
         # 1. Check Dense candidates
@@ -155,10 +157,18 @@ class RagService:
         history: list[dict] | None = None,
         mode: str = "hybrid",
         session_id: str | None = None,
+        retrieval_query: str | None = None,
+        native_language: str | None = None,
     ):
-        is_relevant, top_score, results = self._check_relevance(
-            question, document_id=document_id, top_k=top_k, session_id=session_id, history=history
-        )
+        rel_kwargs = {
+            "document_id": document_id,
+            "top_k": top_k,
+            "session_id": session_id,
+            "history": history,
+        }
+        if retrieval_query:
+            rel_kwargs["retrieval_query"] = retrieval_query
+        is_relevant, top_score, results = self._check_relevance(question, **rel_kwargs)
 
         if not is_relevant:
             return {
@@ -168,14 +178,19 @@ class RagService:
                 "similarity_score": top_score,
             }
 
-        response = self.chain.invoke(
-            question=question,
-            document_id=document_id,
-            top_k=top_k,
-            history=history,
-            mode=mode,
-            session_id=session_id,
-        )
+        chain_kwargs = {
+            "question": question,
+            "document_id": document_id,
+            "top_k": top_k,
+            "history": history,
+            "mode": mode,
+            "session_id": session_id,
+        }
+        if retrieval_query:
+            chain_kwargs["search_question"] = retrieval_query
+        if native_language:
+            chain_kwargs["native_language"] = native_language
+        response = self.chain.invoke(**chain_kwargs)
 
         sources = []
         for doc in response["documents"]:
@@ -207,6 +222,8 @@ class RagService:
         question: str,
         discipline: str = "general",
         history: list[dict] | None = None,
+        native_language: str | None = None,
+        english_query: str | None = None,
     ) -> dict:
         """
         Provides a concise, grounded engineering explanation when no documents match in the RAG store.
@@ -216,8 +233,14 @@ class RagService:
         3. Asks user to upload relevant docs if they need a detailed/site-specific solution.
         """
         clean_history = filter_substantive_history(history)
+        eff_q = english_query or question
         resp_lang = detect_response_language(question, history=clean_history)
-        lang_inst = get_language_instruction(question, history=clean_history)
+        lang_inst = get_language_instruction(
+            question,
+            history=clean_history,
+            native_language=native_language,
+            english_query=eff_q,
+        )
         history_snippet = ""
         if clean_history:
             recent = [
@@ -229,7 +252,7 @@ class RagService:
                 history_snippet = "\nPrevious Conversation:\n" + "\n".join(recent) + "\n"
 
         is_issue = any(
-            kw in question.lower()
+            kw in eff_q.lower()
             for kw in [
                 "why is", "why does", "heating", "failed", "failure", "crash",
                 "error", "deadlock", "troubleshoot", "fix", "resolve", "slow",
@@ -254,6 +277,12 @@ class RagService:
 
         if history_snippet:
             prompt += history_snippet
+        if native_language and resp_lang not in ("hinglish",):
+            prompt += (
+                f"\n\nStart with a 1-sentence note in {native_language} explaining that no uploaded document matched "
+                f"and the answer comes from general engineering principles, then give the 3-4 sentence explanation "
+                f"strictly in {native_language}."
+            )
         if lang_inst:
             prompt += f"\n\n{lang_inst}"
 
@@ -271,6 +300,8 @@ class RagService:
                     f"{content.strip()}\n\n"
                     "📂 *Detailed ya equipment-specific solution ke liye sidebar se apna technical manual, datasheet, ya specification document upload kijiye.*"
                 )
+            elif native_language:
+                answer = content.strip()
             else:
                 answer = (
                     "ℹ️ **Note:** No relevant documents were found in the uploaded knowledge base for this query. "
