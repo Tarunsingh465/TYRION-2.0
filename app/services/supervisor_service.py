@@ -70,7 +70,9 @@ class SupervisorService:
         eval_keywords = [
             "hire", "hiring", "recruit", "candidate", "resume", "qualification",
             "cv", "experience", "recommend", "recommendation", "future", "suggestion",
-            "advice", "suitability", "shortlist", "fit"
+            "advice", "suitability", "suitable", "shortlist", "fit", "eligible",
+            "qualified", "qualify", "role", "position", "good choice", "data scientist",
+            "statistics", "probability", "isko", "iska", "iski", "iske", "banda",
         ]
         if any(kw in query.lower() for kw in eval_keywords):
             logger.info("Supervisor fast-path: candidate evaluation query -> 'rag'.")

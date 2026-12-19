@@ -38,10 +38,12 @@ ENGLISH_RESPONSE_INSTRUCTION = (
 
 HINGLISH_RESPONSE_INSTRUCTION = (
     "RESPONSE LANGUAGE REQUIREMENT (ROMANIZED HINGLISH — STRICT):\n"
-    "- The user explicitly requested Hinglish. Write your entire answer in natural, conversational **Hinglish** using ONLY the **Roman / Latin script (English alphabet A-Z, a-z)**.\n"
+    "- The user asked in Hinglish (or explicitly requested Hinglish). Write your entire answer in natural, conversational **Hinglish** using ONLY the **Roman / Latin script (English alphabet A-Z, a-z)**.\n"
     "- STRICTLY FORBIDDEN: Do NOT use Devanagari / Hindi Unicode script (e.g., NEVER write यह, है, इंजीनियरिंग, डॉक्यूमेंट, और) anywhere in your answer.\n"
     "- Keep ALL English nouns, technical terms, tools, headings, metrics, frameworks, and document titles in normal English spelling, connected smoothly with natural Hindi grammar in Roman script.\n"
-    "- Match this exact style: \"Haa, ye Document ek engineering ka example hai. Isme key topics, technical skills, aur system architecture clearly explain kiye gaye hain.\"\n"
+    "- Match this natural Hinglish style:\n"
+    "  * \"Haa, ye Document ek engineering ka example hai. Isme key topics, technical skills, aur system architecture clearly explain kiye gaye hain.\"\n"
+    "  * \"Nahi, pure Data Scientist role ke liye ye strong fit nahi hai. Resume mein Statistics aur Probability mention nahi hain; candidate ka main strength Web Development aur LLM API integration mein hai.\"\n"
     "- Stay 100% faithful to the retrieved document excerpts and preserve Markdown formatting and source citations (`[Source | Page]`).\n"
     f"- GUARDRAIL FALLBACK: If you cannot understand the query reliably without guessing or hallucinating, output EXACTLY: \"{UNUNDERSTOOD_GUARDRAIL_MESSAGE}\""
 )
@@ -80,8 +82,27 @@ EVALUATIVE_KEYWORDS = [
     "recommend",
     "should i",
     "suitability",
+    "suitable",
     "qualification",
+    "qualified",
+    "qualify",
+    "eligible",
     "shortlist",
+    "resume",
+    "cv",
+    "good choice",
+    "right choice",
+    "data scientist",
+    "role",
+    "position",
+    "weakness",
+    "missing",
+    "lack",
+    "lacks",
+    "doesn't know",
+    "does not know",
+    "dont know",
+    "don't know",
 ]
 
 # Legacy exact/phrase summary terms preserved alongside richer regex patterns
@@ -114,7 +135,9 @@ SUMMARY_KEYWORDS = [
 
 _DOC_NOUNS = (
     r"(?:docum[ae]nt|doc|file|pdf|report|paper|manual|article|slides?|deck|"
-    r"presentation|sheet|spreadsheet|image|diagram|chart|notes?|upload|context|text|project)s?"
+    r"presentation|sheet|spreadsheet|image|diagram|chart|notes?|upload|context|text|project|"
+    r"resume|cv|curriculum\s+vitae|profile|syllabus|invoice|contract|"
+    r"specification|datasheet|policy|handbook|bio|portfolio)s?"
 )
 
 # Queries asking what the uploaded document(s) cover, talk about, or contain
@@ -211,16 +234,25 @@ _ANALYTICAL_EVAL_PATTERNS = [
 _REFERENTIAL_PATTERNS = [
     re.compile(
         r"\b(?:is|are|was|were|does|do|did|can|could|will|would|should)\s+"
-        r"(?:this|it|that|these|those|they)\b",
+        r"(?:this|it|that|these|those|they|he|she)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:about|of|in|from|with|for|on|using|why\s+did|how\s+does|how\s+did)\s+"
-        r"(?:this|it|that|these|those)\b",
+        r"\baccording\s+to\s+(?:the|this|these|his|her|their|our)\s+\w+",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:so\s+|and\s+|then\s+)?(?:(?:why|how)(?:\s+(?:does|did|is|are|can)\s+(?:this|that|it|these|those|they)|\s+so|\s*\??$)|"
+        r"\b(?:about|of|in|from|with|for|on|using|why\s+did|how\s+does|how\s+did|how\s+is)\s+"
+        r"(?:this|it|that|these|those|he|him|she|her|candidate|applicant)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:he|him|his|she|her|candidate|applicant|isko|isse|iska|iski|iske)\b.{0,35}\b"
+        r"(?:know|knows|eligible|qualif\w*|fit|hire|hiring|become|be|work|skills?|role|job|scientist|engineer|developer|resume|cv)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:so\s+|and\s+|then\s+|but\s+|toh\s+)?(?:(?:why|how)(?:\s+(?:does|did|is|are|can)\s+(?:this|that|it|these|those|they|he|she)|\s+so|\s*\??$)|"
         r"what\s+about|elaborate|explain\s+(?:more|further|that|this)|"
         r"tell\s+me\s+more|more\s+details?|go\s+deeper|simplify|in\s+simple\s+words|what\s+else)\b",
         re.IGNORECASE,
@@ -265,6 +297,7 @@ _ERROR_HISTORY_PREFIXES = (
     "⚠️ **api rate limit exceeded",
     "⚠️ **openrouter credit limit",
     "i couldn't find information about that in the provided documents",
+    "please use english — i'm not able to understand the query",
 )
 
 _EXPLICIT_HINGLISH_RE = re.compile(
@@ -280,16 +313,28 @@ _EXPLICIT_ENGLISH_RE = re.compile(
     re.IGNORECASE,
 )
 _HINGLISH_LEXICON_RE = re.compile(
-    r"\b(?:batao|bataiye|btao|samjhao|samjha|smjhao|chahiye|karo|kijiye|karna|"
-    r"kya|kyu|kyon|kaise|kaisa|kaisi|kaun|kitna|kitne|kitni|kahan|"
-    r"matlab|baare|bare|isme|ismein|iska|iske|iski|isko|isse|unke|unka|unki|"
-    r"yeh|woh|haa|haan|nahi|nhi|aur|abhi|pehle|sirf|poora|pura|saare|sara)\b",
+    r"\b(?:toh|kya|kyu|kyun|kyunki|kyon|kyonki|kaise|kaisa|kaisi|kaun|kitna|kitne|kitni|kahan|kidhar|"
+    r"isko|iska|iske|iski|isme|ismein|isse|unko|unka|unke|unki|unhe|inko|inka|inke|inki|inhe|"
+    r"yeh|woh|haa|haan|nahi|nhi|naahi|aur|lekin|magar|"
+    r"chahiye|chahte|chahie|sakte|sakti|sakta|saktein|skte|skta|skti|"
+    r"kare|karen|karega|karegi|karo|kijiye|karna|karke|krke|krna|"
+    r"batao|bataiye|btao|bta|samjhao|samjha|smjhao|samajh|matlab|baare|baarein|bare|"
+    r"poora|pura|saara|sara|saare|abhi|pehle|phir|fir|agar|tabhi|"
+    r"hoga|hogi|honge|hona|hain|milega|milegi|milta|lagta|lagti|aata|aati|pata|"
+    r"raha|rahi|rahe|gaya|gayi|gaye|diya|diye|liya|liye|rakha|rakhi|wala|wali|wale|"
+    r"bahut|bohot|thoda|thodi|zyada|jyada|accha|acha|bura|sahi|galat|badhiya|badiya|"
+    r"theek|thik|bilkul|zaroor|shayad|waise|yaani|jisme|jiska|jiske|jiski|kiske|kiska|kisko|kisme|"
+    r"apne|apna|apni|humare|hamara|hamari|aisa|aisi|aise|waisa|jabki|halanki|"
+    r"banna|banega|banegi|bana|padega|padegi|seekha|seekhe|sikha|sikhe|jaise|mera|meri|mere|banda)\b",
     re.IGNORECASE,
 )
 _HINGLISH_FRAME_RE = re.compile(
-    r"\b(?:(?:ye|yeh|is|iss)\s+(?:document|doc|file|pdf|report|paper|syllabus|resume|project)|"
-    r"(?:kya|kaisa|kaisi|kaun)\s+hai|(?:baare|bare)\s+(?:me|mein|mai)|"
-    r"ek\s+[a-z0-9_-]+\s+(?:ka|ki|ke)\s+[a-z0-9_-]+\s+hai)\b",
+    r"(?:\b(?:ye|yeh|is|iss)\s+(?:document|doc|file|pdf|report|paper|syllabus|resume|cv|project|banda|candidate)\b|"
+    r"\b(?:kr|kar)\s+(?:sakte|skte|sakta|sakti|do|de|lo|liya|raha|rahi|rahe|rha|rhi|rhe)\b|"
+    r"\b(?:kya|kaisa|kaisi|kaun|hoga|hogi|sahi|galat|theek|thik)\s+(?:hai|hain|tha|thi|the)\b|"
+    r"\b(?:ke|ki|ka)\s+(?:liye|liya|baare|bare|example|matlab|role|skills?|projects?|tarah|wajah)\b|"
+    r"\b(?:me|mein|mai)\s+(?:hai|hain|batao|samjhao|likho|explain|hota|hoti|aata|aati)\b|"
+    r"\bek\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+){0,2}\s+(?:ka|ki|ke)\s+[a-z0-9_-]+(?:\s+hai)?\b)",
     re.IGNORECASE,
 )
 
@@ -383,15 +428,45 @@ def wants_simple_explanation(query: str) -> bool:
     return bool(query and _SIMPLE_LANGUAGE_RE.search(query))
 
 
+def is_hinglish_query(query: str) -> bool:
+    """
+    Detect whether the current query is written in Romanized Hinglish or explicitly requests Hinglish.
+    Follows the current query strictly (never bleeds from history onto English questions).
+    """
+    q = (query or "").strip()
+    if not q:
+        return False
+
+    if _EXPLICIT_ENGLISH_RE.search(q) and not _EXPLICIT_HINGLISH_RE.search(q):
+        return False
+
+    if _EXPLICIT_HINGLISH_RE.search(q):
+        return True
+
+    # Non-Latin scripts (e.g. Hindi Devanagari) belong to their native language, not Romanized Hinglish
+    if any(ord(ch) > 127 and unicodedata.category(ch)[0] == "L" for ch in q):
+        return False
+
+    distinct_hits = {m.lower() for m in _HINGLISH_LEXICON_RE.findall(q)}
+    frame_hits = _HINGLISH_FRAME_RE.findall(q)
+    if len(distinct_hits) >= 2:
+        return True
+    if len(distinct_hits) >= 1 and len(frame_hits) >= 1:
+        return True
+    if len(frame_hits) >= 2:
+        return True
+    return False
+
+
 def detect_response_language(
     query: str,
     history: Optional[list[dict]] = None,
 ) -> ResponseLanguage:
     """
     Determine desired response language strictly from the current query:
-    - 'hinglish': ONLY when the user explicitly requests Hinglish (e.g. 'in hinglish', 'hinglish me').
+    - 'hinglish': When the user asks in Romanized Hinglish OR explicitly requests Hinglish.
     - 'hindi': ONLY when the user explicitly requests Hindi script/language ('in hindi').
-    - 'default': Standard English (automatically switches back to English for English or unmarked queries,
+    - 'default': Standard English (automatically switches back to English for English queries,
                  even right after an earlier Hinglish conversation turn).
     """
     q = (query or "").strip()
@@ -401,7 +476,7 @@ def detect_response_language(
     if _EXPLICIT_ENGLISH_RE.search(q) and not _EXPLICIT_HINGLISH_RE.search(q):
         return "default"
 
-    if _EXPLICIT_HINGLISH_RE.search(q):
+    if is_hinglish_query(q):
         return "hinglish"
 
     if _EXPLICIT_HINDI_RE.search(q):
@@ -418,12 +493,13 @@ def get_language_instruction(
 ) -> str:
     """Return strict LLM prompt instruction block matching requested language and simplification mode."""
     lang = detect_response_language(query, history=history)
+    nl_low = (native_language or "").strip().lower()
     parts: list[str] = []
-    if lang == "hinglish":
+    if lang == "hinglish" or (lang == "default" and nl_low == "hinglish" and not (_EXPLICIT_ENGLISH_RE.search(query or ""))):
         parts.append(HINGLISH_RESPONSE_INSTRUCTION)
     elif lang == "hindi":
         parts.append(HINDI_RESPONSE_INSTRUCTION)
-    elif native_language and native_language.strip().lower() not in ("", "default", "english", "hinglish"):
+    elif nl_low not in ("", "default", "english", "hinglish"):
         parts.append(build_native_language_instruction(native_language))
     else:
         parts.append(ENGLISH_RESPONSE_INSTRUCTION)
@@ -582,11 +658,9 @@ def needs_multilingual_translation(query: str) -> bool:
     if any(pat.search(q) for pat, _ in _NON_ENGLISH_LATIN_MARKERS):
         return True
 
-    # Romanized Hinglish phrasing without explicit English keywords may also need retrieval translation
-    if not _EXPLICIT_HINGLISH_RE.search(q):
-        hinglish_hits = _HINGLISH_LEXICON_RE.findall(q)
-        if len(hinglish_hits) >= 2 or _HINGLISH_FRAME_RE.search(q):
-            return True
+    # Romanized Hinglish phrasing also benefits from English retrieval translation
+    if is_hinglish_query(q) and not _EXPLICIT_HINGLISH_RE.search(q):
+        return True
 
     # Pure ASCII multi-word text lacking common English words may be an unaccented non-English language or gibberish
     ascii_words = re.findall(r"[A-Za-z]{2,}", q)
@@ -598,13 +672,30 @@ def needs_multilingual_translation(query: str) -> bool:
 
 def _deterministic_multilingual_fallback(query: str, script_lang: Optional[str]) -> MultilingualAnalysis:
     """Fallback when LLM translator is unavailable or unconfigured."""
-    # Hinglish phrased queries still keep English output per user rule
-    is_hinglish_phrased = bool(_HINGLISH_LEXICON_RE.findall(query) or _HINGLISH_FRAME_RE.search(query))
-    if is_hinglish_phrased and not script_lang:
+    if is_hinglish_query(query) and not script_lang:
+        for pat, en_equiv in _MULTILINGUAL_OVERVIEW_FALLBACK_MAP:
+            if pat.search(query):
+                return MultilingualAnalysis(
+                    understood=True,
+                    detected_language="Hinglish",
+                    english_query=en_equiv,
+                    is_native_non_english=False,
+                )
+        q_low = query.lower()
+        en_parts: list[str] = []
+        if any(w in q_low for w in ("hire", "rakh", "lena", "ban", "banega", "role", "job", "fit")):
+            en_parts.append("hire candidate resume skills qualifications suitability")
+        if any(w in q_low for w in ("resume", "cv")):
+            en_parts.append("resume")
+        ascii_keep = [
+            w for w in re.findall(r"[A-Za-z0-9_-]{2,}", query)
+            if not _HINGLISH_LEXICON_RE.fullmatch(w) and w.lower() not in {"ye", "ka", "ki", "ke", "ko", "se", "me", "kr", "h", "ek", "hai"}
+        ]
+        en_text = " ".join([*ascii_keep, *en_parts]).strip() or query
         return MultilingualAnalysis(
             understood=True,
-            detected_language="English",
-            english_query=query,
+            detected_language="Hinglish",
+            english_query=en_text,
             is_native_non_english=False,
         )
 
@@ -657,10 +748,11 @@ def translate_and_understand_query(
             is_native_non_english=False,
         )
 
-    with _TRANSLATION_CACHE_LOCK:
-        cached = _TRANSLATION_CACHE.get(q)
-        if cached is not None:
-            return cached
+    if translator_llm is None:
+        with _TRANSLATION_CACHE_LOCK:
+            cached = _TRANSLATION_CACHE.get(q)
+            if cached is not None:
+                return cached
 
     script_lang = detect_query_script_language(q)
 
@@ -718,9 +810,14 @@ def translate_and_understand_query(
                 detected = (lang_match.group(1).strip() if lang_match else (script_lang or "English"))
                 en_text = (en_match.group(1).strip() if en_match else "")
                 if en_text:
-                    # Hinglish phrasing without explicit 'in hinglish' still answers in English
-                    is_hinglish_detected = detected.lower() == "hinglish"
-                    effective_lang = "English" if (is_hinglish_detected and not _EXPLICIT_HINGLISH_RE.search(q)) else detected
+                    if _EXPLICIT_ENGLISH_RE.search(q) and not _EXPLICIT_HINGLISH_RE.search(q):
+                        effective_lang = "English"
+                    elif is_hinglish_query(q):
+                        effective_lang = "Hinglish"
+                    elif detected.lower() == "hinglish":
+                        effective_lang = "Hinglish"
+                    else:
+                        effective_lang = detected
                     is_non_eng = effective_lang.lower() not in ("english", "hinglish", "default")
                     result = MultilingualAnalysis(
                         understood=True,
@@ -734,10 +831,11 @@ def translate_and_understand_query(
     if result is None:
         result = _deterministic_multilingual_fallback(q, script_lang)
 
-    with _TRANSLATION_CACHE_LOCK:
-        if len(_TRANSLATION_CACHE) >= 256:
-            _TRANSLATION_CACHE.clear()
-        _TRANSLATION_CACHE[q] = result
+    if translator_llm is None:
+        with _TRANSLATION_CACHE_LOCK:
+            if len(_TRANSLATION_CACHE) >= 256:
+                _TRANSLATION_CACHE.clear()
+            _TRANSLATION_CACHE[q] = result
 
     return result
 
@@ -794,6 +892,11 @@ def _query_mentions_active_doc(query_lower: str, active_docs: Optional[list[str]
         low_name = str(name).lower()
         if low_name and low_name in query_lower:
             return True
+        if ("resume" in low_name or "cv" in low_name) and re.search(r"\b(?:resume|cv)\b", query_lower):
+            return True
+        for tok in re.split(r"[\s_\-.]+", Path(str(name)).stem.lower()):
+            if len(tok) >= 4 and tok not in _GENERIC_DOC_WORDS and re.search(rf"\b{re.escape(tok)}\b", query_lower):
+                return True
     for stem in _extract_doc_stems(active_docs):
         if stem in query_lower:
             return True
@@ -844,14 +947,25 @@ def classify_query_intent(
     mentions_doc = _query_mentions_active_doc(q_lower, active_docs)
 
     has_referential_phrase = any(pat.search(q_clean) for pat in _REFERENTIAL_PATTERNS)
+    mentions_doc_noun_or_pronoun = bool(
+        active_docs
+        and re.search(r"\b(?:resume|cv|according\s+to\s+the)\b", q_clean, re.IGNORECASE)
+    )
     is_referential_followup = bool(
         style_followup
         or has_referential_phrase
-        or (substantive_history and len(q_clean.split()) <= 8 and any(w in q_lower.split() for w in ("this", "that", "it", "they", "them", "those", "these", "more", "why", "how", "details", "aur")))
+        or mentions_doc_noun_or_pronoun
+        or (substantive_history and len(q_clean.split()) <= 8 and any(w in q_lower.split() for w in ("this", "that", "it", "they", "them", "those", "these", "he", "him", "his", "she", "her", "more", "why", "how", "details", "aur", "isko", "iska", "iski")))
     )
 
-    is_broad = is_overview or is_evaluative or is_eng or mentions_doc or style_followup or (bool(substantive_history) and is_referential_followup)
-    has_doc_signal = is_overview or mentions_doc or (style_followup and (bool(active_docs) or bool(substantive_history))) or (has_referential_phrase and (is_evaluative or bool(substantive_history) or bool(active_docs)))
+    is_broad = is_overview or is_evaluative or is_eng or mentions_doc or style_followup or mentions_doc_noun_or_pronoun or (bool(substantive_history) and is_referential_followup)
+    has_doc_signal = (
+        is_overview
+        or mentions_doc
+        or mentions_doc_noun_or_pronoun
+        or (style_followup and (bool(active_docs) or bool(substantive_history)))
+        or (has_referential_phrase and (is_evaluative or is_eng or bool(substantive_history) or bool(active_docs)))
+    )
 
     return QueryIntent(
         is_overview=is_overview,

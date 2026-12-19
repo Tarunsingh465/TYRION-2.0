@@ -151,16 +151,14 @@ Uses an LLM classification step with strict structured outputs to classify user 
 - **`out_of_scope`**: External unrelated tasks (e.g., *"Write a Python script to invert a binary tree"*).
 
 ### 5. Evaluative & Hiring Recommendation Engine
-Traditional RAG models fail when asked: *"Should I hire him?"* because resumes don't contain the literal sentence *"You should hire him."*
+Traditional RAG models fail when asked: *"Should I hire him?"* because resumes don't contain the literal sentence *"You should hire him."* Conversely, naive evaluation prompts rubber-stamp *"Yes"* even when core role prerequisites are missing (e.g., Web + LLM API integration for a Statistics-heavy Data Scientist role).
 
 **What was built:**
-- Custom **Hiring & Candidate Evaluation Guidelines** embedded directly into the RAG Prompt.
-- Delivers a definitive, confident **Yes/No recommendation**:
-  - **Direct Verdict**: Clear summary statement (*"Yes — based on the resume, Tarun Singh is a strong candidate for..."*).
-  - **Technical Toolkit**: Breakdown of languages, deep learning frameworks, databases, and dev tools.
-  - **Hands-On Experience**: Detailed analysis of real-world internships, projects, and systems built.
-  - **Academic Background**: Degree, institution, and CGPA.
-  - **Best-Fit Roles**: Actionable role recommendations (e.g., AI/ML Engineer, Data Scientist, GenAI/RAG Developer).
+- Objective **Candidate & Role-Specific Prerequisite Audit** rules in `RAG_PROMPT`, paired with resume/gap follow-up understanding (`according to the resume`, negative skill-gap queries, and `_is_full_abstention_response` gap preservation):
+  - **Direct Verdict**: Honest, evidence-backed Yes/No/Weak-Fit verdict tailored to the specific target role (distinguishing Full-Stack / GenAI App Dev from Statistics-driven Data Scientist roles).
+  - **Verified Resume Evidence**: Breakdown of documented skills, frameworks, hands-on projects, internships, and education/CGPA.
+  - **Missing Prerequisites & Skill Gaps**: Explicitly identifies absent core requirements (such as Statistics, Probability, or Classical ML) without falsely rejecting negative-gap questions as out-of-domain.
+  - **Actual Best-Fit Roles**: Roles genuinely supported by verified resume evidence.
 
 ### 6. Adaptive Similarity Thresholding & Query Expansion
 - **Query Expansion**: When an evaluative question is detected (e.g. *"Should I hire him?"*, *"Why hire him?"*, *"Is he a good fit?"*), the system augments the retrieval query with candidate qualification keywords (`skills, experience, projects, education, achievements`) to pull the most comprehensive resume sections.
@@ -185,8 +183,8 @@ Traditional RAG models fail when asked: *"Should I hire him?"* because resumes d
 - **Cross-Lingual Retrieval + Native-Language Answering**: `query_understanding.py` detects non-English scripts (`detect_query_script_language`), Latin-language markers, and unaccented non-English phrasing (`needs_multilingual_translation`), then runs `translate_and_understand_query()` to pass a faithful English `retrieval_query` through `ChatService`, `RagService`, and `RAGChain` while locking the response directive strictly to the user's `native_language`.
 - **Unicode-Aware BM25 Tokenization**: `app/retrieval/bm25.py` uses `unicodedata` (`L`, `N`, `M` categories) so Indic vowel/combining marks (e.g., Devanagari `"डॉक्यूमेंट"`) and accented Latin words remain intact alongside hyphenated technical codes (`i5-4440`, `iso-9001`, `4-20ma`).
 - **Strict Language Mode Switching & Jargon Explainer**:
-  - Defaults to **English**, automatically recovering back to English right after a Hinglish turn or when Hinglish phrases appear without an explicit Hinglish directive.
-  - Emits **Romanized Hinglish** (Latin script only, zero Devanagari, preserving English technical nouns) **only** when explicitly requested (`"in hinglish"`, `"hinglish me"`, etc.).
+  - Responds in **English** when the query is in English (automatically switching cleanly back to English even right after a Hinglish turn).
+  - Emits **Romanized Hinglish** (Latin script only, zero Devanagari, preserving English technical nouns) for both natural Romanized Hinglish questions (`is_hinglish_query()`, e.g., *"Toh kya isko hire kr sakte hai ?"*) and explicit Hinglish requests (`"in hinglish"`, `"hinglish me"`, etc.).
   - Explains document jargon and technical acronyms in plain terms when simple language is requested.
 - **Anti-Hallucination Tarun Guardrail**: Unintelligible text (`is_unintelligible_query`), translator `STATUS:UNUNDERSTOOD`, or LLM refusal-to-guess responses return cleanly without hallucinating:
   `"Please use English — I'm not able to understand the query due to my guardrails defined by Tarun."`
@@ -215,6 +213,7 @@ Traditional RAG models fail when asked: *"Should I hire him?"* because resumes d
 | **16** | `run.py` | Lack of socket permission guidance | `[WinError 10013]` when port 8000 was active | Port cleanup and documented standalone running commands |
 | **17** | `bm25.py` | Regex token matching split Devanagari/Indic combining marks | Broken BM25 sparse search on non-ASCII native queries | Replaced tokenizer with `unicodedata` (`L`, `N`, `M`) segmentation preserving Unicode words and ASCII hyphenated codes |
 | **18** | `prompts.py` / `query_understanding.py` | Hinglish sample text in base prompt & no ununderstood-language fallback | Hinglish leaked into English turns; unrecognized queries risked guessing | Removed Hinglish leakage from `RAG_PROMPT`, added strict English auto-switch, multilingual translation routing, and the Tarun ununderstood-query guardrail |
+| **19** | `prompts.py` / `query_understanding.py` / `chat_service.py` / `rag_service.py` | Biased `"Yes"` resume prompt, missing `resume`/negative-gap detection, aggressive `_is_full_abstention_response()`, and natural Hinglish queries answering in English | Mismatched Web+LLM resumes passed as Data Scientists; skill-gap follow-ups triggered false `Out-of-Domain Request`; natural Hinglish questions replied in English | Enforced Role-Specific Prerequisite Auditing in `RAG_PROMPT`, expanded resume/pronoun/gap signals across intent + relevance gates, preserved negative-finding answers in `_is_full_abstention_response()`, and added `is_hinglish_query()` with Romanized Hinglish instruction retention |
 
 ---
 

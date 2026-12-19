@@ -8,7 +8,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.30%2B-FF4B4B.svg)](https://streamlit.io/)
 [![Pinecone](https://img.shields.io/badge/Pinecone-Serverless%20Vector%20DB-green.svg)](https://www.pinecone.io/)
-[![Tests](https://img.shields.io/badge/Tests-157%20Passed%20(100%25)-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-158%20Passed%20(100%25)-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -59,7 +59,7 @@ TYRION-2.0 serves as a local decision-support and knowledge-retrieval assistant 
 - **Local Okapi BM25 Sparse Search:** Pure Python lexical keyword retrieval running entirely in-memory on CPU in < 0.1 ms with JSON disk persistence.
 - **Reciprocal Rank Fusion (RRF):** Merges dense semantic candidates and BM25 lexical candidates using rank-reciprocal scoring ($k=60$) to balance concept understanding with exact keyword matches.
 - **Similarity-Gated Abstention, Tone Intelligence & Contextual Query Understanding:** Combines calibrated similarity thresholds ($\tau_{\text{dense}} = 0.65$, $\tau_{\text{bm25}} = 5.0$) with sub-millisecond query understanding for document-overview, indirect *"give me the whole detail"* / *"explain all topics"* synthesis, cross-page reading-order retrieval, history-aware referential follow-ups (*"is this relevant for research?"*), partial-caveat preservation, post-retrieval tone-aware conversational replies (acknowledging greetings, praise like *"Good Job"*, or calming user frustration after verifying it isn't in the uploaded document—at zero/minimal tokens), and prompt-injection guardrails while strictly rejecting off-domain trivia.
-- **Multilingual Native-Language Q&A, Strict Hinglish Control & Anti-Hallucination Guardrail:** Supports queries in users' native languages (including Hindi/Devanagari, Tamil, Bengali, Spanish, French, German, Japanese, Arabic, etc.) by using Unicode-aware BM25 (`unicodedata` letter/number/combining-mark tokenization) plus cross-lingual English retrieval translation and generating answers **strictly in the user's native language**. Enforces **English by default** (auto-switching back to English right after Hinglish turns or casual Hinglish phrasing), **Romanized Hinglish** (Latin script only, zero Devanagari, English technical nouns intact) **only when explicitly requested**, and clear **jargon definitions** on *"simple language"* requests. Unintelligible or unrecognized queries trigger the deterministic **Tarun Guardrail** instead of hallucinating: `"Please use English — I'm not able to understand the query due to my guardrails defined by Tarun."`
+- **Multilingual Native-Language Q&A, Strict Hinglish Control & Anti-Hallucination Guardrail:** Supports queries in users' native languages (including Hindi/Devanagari, Tamil, Bengali, Spanish, French, German, Japanese, Arabic, etc.) by using Unicode-aware BM25 (`unicodedata` letter/number/combining-mark tokenization) plus cross-lingual English retrieval translation and generating answers **strictly in the user's matched language**. Answers in **English** for English queries (auto-switching cleanly back to English right after Hinglish turns), answers in **Romanized Hinglish** (Latin script only, zero Devanagari, English technical nouns intact) for both **natural Hinglish questions** (e.g., *"Toh kya isko hire kr sakte hai ?"*) and **explicit Hinglish requests** (`"in hinglish"`), and explains technical jargons on *"simple language"* requests. Also enforces an objective **Role-Specific Prerequisite Audit** (refusing to rubber-stamp mismatched candidates, e.g., Web Dev + LLM integration vs. statistics-driven Data Scientist) and triggers the deterministic **Tarun Guardrail** on unintelligible queries: `"Please use English — I'm not able to understand the query due to my guardrails defined by Tarun."`
 - **Grounded LLM Generation:** Connects to cloud LLMs (NVIDIA NIM / OpenRouter) with strict system prompting enforcing evidence-grounded answers and explicit source citations.
 - **Document Management & Persistent Metadata:** Full lifecycle API supporting multi-file upload, session-scoped document listing (`GET /api/v1/documents` returning active filenames alongside chunk counts, file/doc types, detected disciplines, and active chunking parameters), individual document deletion (synchronously clearing disk, Pinecone vectors, and BM25 index), and session workspace reset/wipe.
 - **Seamless Chat-Bar Upload, Drag-and-Drop & `Ctrl+V` Image Paste:** Click the **`+`** icon inside the chat input bar, drag and drop **any** file onto the chat bar or single auto-indexing sidebar uploader (unsupported extensions or empty files are detected and flagged before calling the backend), or copy an image/screenshot (`Win+Shift+S` / **Copy Image**) and press **`Ctrl+V`** directly inside the text box—generic clipboard names are timestamp-renamed, auto-indexed into your session workspace, and answered immediately if you include a prompt.
@@ -154,7 +154,7 @@ flowchart TD
 | **Document Parsers** | `pypdf`, `pypdfium2`, `python-docx`, `python-pptx`, `pandas`, `openpyxl`, `tabulate`, `Pillow`, `pytesseract` | Format-specific local extraction, full-page PDFium rendering for vector-outlined/image PDFs, and Gemini Vision / Tesseract OCR for scanned pages, technical images, and embedded diagrams. |
 | **Quota & Cache Engine** | Two-Tier Persistent Disk & Memory Cache | SHA-256 byte caching for vision findings & text embeddings; daily call ceilings, per-upload limits, and exponential jitter backoff on 429 errors. |
 | **Session Isolation & Audit DB** | **SQLAlchemy** (**Supabase Postgres** / **MySQL 8.0** / SQLite) | Isolates per-browser storage/BM25/Pinecone via `session_id` + `session_token` with TTL auto-cleanup while logging session IP/visit times, document metadata, and query audit trails. |
-| **Test Suite** | Python **`unittest`** | 157 unit, integration, multimodal vision, quota protection, query understanding, multilingual/Unicode BM25 & Tarun guardrail, conversational tone, security/isolation, evaluation suite, and frontend tests achieving 100% pass rate. |
+| **Test Suite** | Python **`unittest`** | 158 unit, integration, multimodal vision, quota protection, query understanding, resume prerequisite auditing, multilingual/Unicode BM25 & Tarun guardrail, conversational tone, security/isolation, evaluation suite, and frontend tests achieving 100% pass rate. |
 
 ---
 
@@ -327,7 +327,7 @@ In a separate terminal window:
 - Web UI will launch at: `http://localhost:8501`
 
 ### Step 7: Run the Automated Test Suite
-Execute all 157 tests to verify full pipeline, isolation, security, multilingual/guardrail behavior, evaluation suite, and frontend UX integrity:
+Execute all 158 tests to verify full pipeline, isolation, security, resume prerequisite auditing, multilingual/guardrail behavior, evaluation suite, and frontend UX integrity:
 ```powershell
 python -m unittest discover -s tests -v
 ```

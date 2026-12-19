@@ -98,7 +98,11 @@ class RagService:
 
         corpus_fallback = []
         if not dense_results and not bm25_results and (
-            intent.is_overview or intent.mentions_active_doc or (intent.is_style_followup and bool(active_docs))
+            intent.is_overview
+            or intent.mentions_active_doc
+            or intent.has_doc_signal
+            or intent.is_candidate_eval
+            or (intent.is_style_followup and bool(active_docs))
         ):
             overview_docs = self.retriever.get_corpus_overview_chunks(
                 active_docs=active_docs,
@@ -121,12 +125,13 @@ class RagService:
         has_bm25_match = top_bm25_score >= effective_bm25_threshold
         has_any_chunks = bool(dense_results or bm25_results or corpus_fallback)
 
-        # For summary/overview queries, active-filename mentions, or direct document-referential
-        # analytical follow-ups (e.g. "Is this relevant for research?"), pass grounded chunks to RAGChain.
+        # For summary/overview queries, active-filename mentions, candidate evaluations, or direct
+        # document-referential analytical follow-ups (e.g. "According to the resume..."), pass grounded chunks to RAGChain.
         is_doc_meta_match = has_any_chunks and (
             is_summary
             or intent.mentions_active_doc
             or intent.has_doc_signal
+            or intent.is_candidate_eval
         )
 
         is_relevant = has_dense_match or has_bm25_match or is_doc_meta_match

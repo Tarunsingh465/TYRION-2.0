@@ -47,14 +47,25 @@ def get_active_documents(session_id: Optional[str] = None) -> list[str]:
 
 def _is_full_abstention_response(answer: str) -> bool:
     """
-    Return True only when the LLM genuinely abstained from answering.
-    Preserves rich multi-point or cited answers that merely mention a missing sub-detail
-    (e.g., "The report covers X and Y, though pricing is not mentioned in the document.").
+    Return True only when the LLM genuinely abstained from the entire query as out-of-context.
+    Preserves rich multi-point answers, partial caveats, AND honest negative-finding answers
+    (e.g. "Statistics and probability are not mentioned in the resume; he only shows Web Dev skills.").
     """
     text = (answer or "").strip()
     if not text:
         return True
     low = text.lower()
+    if "###" in text or "\n- " in text or "\n* " in text or "**" in text:
+        return False
+
+    analysis_cues = (
+        "however", "instead", "although", "while ", "whereas", "but ", "verdict",
+        "resume", "candidate", "skills", "experience", "projects", "best-fit", "best fit",
+        "lekin", "halanki", "jabki", "magar", "isme", "isk", "role",
+    )
+    if len(text) >= 180 or any(cue in low for cue in analysis_cues):
+        return False
+
     if low.startswith((
         "i couldn't find information about that",
         "i could not find information about that",
@@ -67,34 +78,20 @@ def _is_full_abstention_response(answer: str) -> bool:
     )):
         return True
 
-    # If the answer already contains markdown headings or bullet lists, treat missing-fact clauses as partial caveats.
-    if "###" in text or "\n- " in text or "\n* " in text:
-        return False
-
     not_found_triggers = [
         "couldn't find",
         "could not find",
         "cannot be found",
         "can't be found",
-        "not found in",
-        "not mentioned in",
-        "no mention of",
+        "not found in the provided",
         "no information about",
-        "not contained in",
         "does not contain information",
         "doesn't contain information",
-        "not found in the provided document",
         "koi jaankari nahi di gayi",
         "documents mein nahi mila",
         "documents mein nahi hai",
     ]
-    for trigger in not_found_triggers:
-        idx = low.find(trigger)
-        if idx != -1 and idx < 90:
-            prefix = low[:idx]
-            if not any(caveat in prefix for caveat in ("note:", "however", "while ", "although ", "though ", "lekin ", "halanki ", "magar ")):
-                return True
-    return False
+    return any(trigger in low for trigger in not_found_triggers)
 
 
 class ChatService:
@@ -328,8 +325,12 @@ class ChatService:
                         route="guardrail_language",
                     )
                 effective_q = ml.english_query or question
-                if ml.is_native_non_english and ml.detected_language and ml.detected_language.lower() != "english":
-                    native_lang = ml.detected_language
+                if ml.detected_language:
+                    dl_low = ml.detected_language.lower()
+                    if dl_low == "hinglish":
+                        native_lang = "Hinglish"
+                    elif ml.is_native_non_english and dl_low != "english":
+                        native_lang = ml.detected_language
                 if detect_prompt_injection(effective_q):
                     return self._log_if_session(
                         session_id,

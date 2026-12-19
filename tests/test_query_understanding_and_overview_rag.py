@@ -358,10 +358,10 @@ class TestQueryUnderstandingAndOverviewRag(unittest.TestCase):
             self.assertEqual(intent.response_language, "hinglish", f"Failed Hinglish detection for {q!r}")
             self.assertTrue(intent.has_doc_signal, f"Expected doc signal for {q!r}")
 
-        # Implicit Hinglish phrasing WITHOUT explicit 'hinglish' switches to English cleanly,
-        # while still understanding the doc overview intent!
+        # Natural Hinglish doc queries ALSO detect Hinglish mode directly,
+        # while strictly keeping document-overview / candidate intent intact!
         implicit_q = classify_query_intent("Ye file kis baare mein hai?", active_docs=["Tarun-AIE.pdf"], history=hist_with_refusal)
-        self.assertEqual(implicit_q.response_language, "default")
+        self.assertEqual(implicit_q.response_language, "hinglish")
         self.assertTrue(implicit_q.has_doc_signal)
 
         # English questions ALWAYS get strict English instruction, even right after a Hinglish turn
@@ -570,14 +570,21 @@ class TestMultilingualAndTarunGuardrails(unittest.TestCase):
         )
         self.assertFalse(bad_res.understood)
 
-        # Hinglish phrasing WITHOUT explicit 'in hinglish' switches back to English
+        # Natural Romanized Hinglish keeps Hinglish output and translates cleanly for retrieval
         hg_res = translate_and_understand_query(
             "ye document kis baare me hai",
             translator_llm=_MockLLM("STATUS:OK\nLANG:Hinglish\nEN:What is this document about?"),
         )
         self.assertTrue(hg_res.understood)
-        self.assertEqual(hg_res.detected_language, "English")
+        self.assertEqual(hg_res.detected_language, "Hinglish")
         self.assertFalse(hg_res.is_native_non_english)
+
+        # Explicit 'in English' always forces English even if mixed words appear
+        en_override = translate_and_understand_query(
+            "Explain in English — ye document kya hai?",
+            translator_llm=_MockLLM("STATUS:OK\nLANG:Hinglish\nEN:What is this document?"),
+        )
+        self.assertEqual(en_override.detected_language, "English")
 
     def test_language_instructions_for_native_hinglish_english_and_simple(self):
         from app.services.query_understanding import (
@@ -672,6 +679,103 @@ class TestMultilingualAndTarunGuardrails(unittest.TestCase):
                     r4 = service.chat("Explain this section")
                 self.assertEqual(r4["answer"], UNUNDERSTOOD_GUARDRAIL_MESSAGE)
                 self.assertEqual(r4["sources"], [])
+
+    @patch("app.services.rag_service.Path.exists", return_value=True)
+    @patch("app.services.rag_service.Path.iterdir")
+    def test_resume_gap_followup_and_natural_hinglish_evaluation(self, mock_iterdir, _mock_exists):
+        """
+        Regression tests for reported resume role-fit gap + natural Hinglish failures:
+        1. Challenge question about missing prerequisites ('But he doesn't know Statistics nad
+           probability according to the resume then how is he going to be a Data Scientist ?')
+           MUST recognize active resume/candidate context, pass relevance even if 'Statistics' is
+           absent from the Web+LLM resume, answer strictly in English, and NOT get swallowed by
+           _is_full_abstention_response().
+        2. RAG_PROMPT enforces honest role-prerequisite audit (no blind 'Yes' bias for Data Scientist).
+        3. Natural Hinglish hiring question ('Toh kya isko hire kr sakte hai ?') detects 'hinglish'
+           and passes HINGLISH_RESPONSE_INSTRUCTION (Latin script), while the next English turn
+           immediately switches back to strict English.
+        """
+        from app.services.chat_service import _is_full_abstention_response
+        from app.services.query_understanding import is_hinglish_query
+
+        mock_file = MagicMock()
+        mock_file.is_file.return_value = True
+        mock_file.name = "Rishikesh_Patole_Resume.pdf"
+        mock_iterdir.return_value = [mock_file]
+
+        web_llm_chunk = Document(
+            page_content=(
+                "Rishikesh Patole - Full-Stack Developer skilled in React, Next.js, Node.js, "
+                "Tailwind CSS, MongoDB, and LLM / OpenAI API integration."
+            ),
+            metadata={"file_name": "Rishikesh_Patole_Resume.pdf", "page": 1, "doc_type": "candidate_resume"},
+        )
+
+        # 1. Negative role-gap question about active resume MUST pass intent + relevance in English
+        gap_q = "But he doesn't know Statistics nad probability according to the resume then how is he going to be a Data Scientist ?"
+        gap_intent = classify_query_intent(gap_q, active_docs=["Rishikesh_Patole_Resume.pdf"])
+        self.assertTrue(gap_intent.is_candidate_eval)
+        self.assertTrue(gap_intent.mentions_active_doc)
+        self.assertTrue(gap_intent.has_doc_signal)
+        self.assertTrue(gap_intent.is_broad)
+        self.assertEqual(gap_intent.response_language, "default")
+        self.assertFalse(is_hinglish_query(gap_q))
+
+        rag = RagService()
+        # Even when absent skills ("Statistics", "probability") produce low similarity (<0.50, 0 BM25)
+        # the resume gap question still routes with candidate context instead of Out-of-Domain Request!
+        with patch.object(rag.retriever, "retrieve_dense", return_value=[(web_llm_chunk, 0.32)]), \
+             patch.object(rag.retriever, "retrieve_bm25", return_value=[]):
+            is_rel_gap, _, _ = rag._check_relevance(gap_q)
+        self.assertTrue(is_rel_gap)
+
+        # Negative skill findings in LLM answer must NOT be discarded by _is_full_abstention_response
+        honest_gap_answer = (
+            "Statistics and probability are not mentioned in Rishikesh Patole's resume. "
+            "**Verdict:** No — based on his resume, he is NOT currently suited for a core Data Scientist role; "
+            "his skills fit Full-Stack Web Developer and LLM Application Developer roles instead."
+        )
+        self.assertFalse(_is_full_abstention_response(honest_gap_answer))
+
+        short_starts_with_gap = (
+            "I couldn't find information about Statistics or probability in Rishikesh Patole's resume. "
+            "**Verdict:** Weak fit for Data Scientist; better fit for Full-Stack Web Development and LLM APIs."
+        )
+        self.assertFalse(_is_full_abstention_response(short_starts_with_gap))
+
+        # Prompt audit: no hardcoded biased "Yes —" rubber-stamp and requires distinguishing Web+LLM vs Data Scientist
+        sys_prompt = RAG_PROMPT.messages[0].prompt.template
+        self.assertIn("Role-Specific Prerequisite Audit", sys_prompt)
+        self.assertIn("Statistics, Probability", sys_prompt)
+        self.assertNotIn('"Yes — based on the resume', sys_prompt)
+
+        # 2. Natural Hinglish follow-up ('Toh kya isko hire kr sakte hai ?') uses Hinglish response rules
+        hg_hire_q = "Toh kya isko hire kr sakte hai ?"
+        self.assertTrue(is_hinglish_query(hg_hire_q))
+        self.assertEqual(detect_response_language(hg_hire_q), "hinglish")
+        self.assertIn("ROMANIZED HINGLISH", get_language_instruction(hg_hire_q))
+
+        chain = RAGChain.__new__(RAGChain)
+        chain.retriever = MagicMock()
+        chain.retriever._get_active_documents.return_value = ["Rishikesh_Patole_Resume.pdf"]
+        chain.retriever.retrieve_overview.return_value = [web_llm_chunk]
+        chain.chain = MagicMock()
+        chain.chain.invoke.return_value = "Nahi — pure Data Scientist role ke liye ye right fit nahi hai."
+
+        chain.invoke(
+            hg_hire_q,
+            search_question="So can we hire this candidate?",
+            native_language="Hinglish",
+        )
+        payload = chain.chain.invoke.call_args[0][0]
+        self.assertEqual(payload["language_instruction"], HINGLISH_RESPONSE_INSTRUCTION)
+
+        # Next English turn immediately switches back to strict English
+        en_after_hg_turn = get_language_instruction(
+            gap_q,
+            history=[{"role": "user", "content": hg_hire_q}, {"role": "assistant", "content": "Nahi — pure Data Scientist role ke liye nahi."}],
+        )
+        self.assertIn("ENGLISH — STRICT", en_after_hg_turn)
 
 
 if __name__ == "__main__":
