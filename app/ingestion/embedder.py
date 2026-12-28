@@ -272,8 +272,8 @@ class Embedder:
 
         self.embedding_model = RateLimitedEmbeddings(
             base_embeddings=base_model,
-            batch_size=10,
-            delay_between_batches=0.35,
+            batch_size=50,
+            delay_between_batches=0.25,
         )
 
         logger.success("Rate-limited Embedding model initialized.")

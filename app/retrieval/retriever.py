@@ -129,10 +129,13 @@ class Retriever:
         document_id: Optional[str] = None,
         rrf_k: int = 60,
         session_id: Optional[str] = None,
+        precomputed_dense: Optional[List[Tuple[Document, float]]] = None,
+        precomputed_bm25: Optional[List[Tuple[Document, float]]] = None,
     ) -> Tuple[List[Tuple[Document, float]], RetrievalDiagnostics]:
         """
         Retrieves candidates from both Dense and Sparse pipelines and fuses
-        them using Reciprocal Rank Fusion (RRF).
+        them using Reciprocal Rank Fusion (RRF). Reuses precomputed candidate
+        pools when available to eliminate duplicate Pinecone/embedding RPCs.
         """
         t0 = time.perf_counter()
         active_docs = self._get_active_documents(session_id=session_id)
@@ -151,24 +154,30 @@ class Retriever:
         candidate_k = max(k * 2, 10)
 
         t_dense_start = time.perf_counter()
-        dense_results = self.retrieve_dense(
-            query=query,
-            k=candidate_k,
-            document_id=document_id,
-            active_docs=active_docs,
-            session_id=session_id,
-        )
+        if precomputed_dense is not None:
+            dense_results = precomputed_dense
+        else:
+            dense_results = self.retrieve_dense(
+                query=query,
+                k=candidate_k,
+                document_id=document_id,
+                active_docs=active_docs,
+                session_id=session_id,
+            )
         t_dense_end = time.perf_counter()
         dense_lat = (t_dense_end - t_dense_start) * 1000.0
 
         t_bm25_start = time.perf_counter()
-        bm25_results = self.retrieve_bm25(
-            query=query,
-            k=candidate_k,
-            document_id=document_id,
-            active_docs=active_docs,
-            session_id=session_id,
-        )
+        if precomputed_bm25 is not None:
+            bm25_results = precomputed_bm25
+        else:
+            bm25_results = self.retrieve_bm25(
+                query=query,
+                k=candidate_k,
+                document_id=document_id,
+                active_docs=active_docs,
+                session_id=session_id,
+            )
         t_bm25_end = time.perf_counter()
         bm25_lat = (t_bm25_end - t_bm25_start) * 1000.0
 
@@ -277,6 +286,8 @@ class Retriever:
         mode: RetrievalMode = "hybrid",
         session_id: Optional[str] = None,
         max_chunks: int = 20,
+        precomputed_dense: Optional[List[Tuple[Document, float]]] = None,
+        precomputed_bm25: Optional[List[Tuple[Document, float]]] = None,
     ) -> List[Document]:
         """
         Retrieve comprehensive reading-order document coverage merged with top semantic/BM25 hits
@@ -298,6 +309,8 @@ class Retriever:
             document_id=document_id,
             mode=mode,
             session_id=session_id,
+            precomputed_dense=precomputed_dense,
+            precomputed_bm25=precomputed_bm25,
         )
 
         if not overview_docs:
@@ -350,6 +363,8 @@ class Retriever:
         document_id: Optional[str] = None,
         mode: RetrievalMode = "hybrid",
         session_id: Optional[str] = None,
+        precomputed_dense: Optional[List[Tuple[Document, float]]] = None,
+        precomputed_bm25: Optional[List[Tuple[Document, float]]] = None,
     ) -> List[Document]:
         """
         Unified retrieval interface returning LangChain Document objects.
@@ -358,13 +373,20 @@ class Retriever:
         top_k = k or settings.TOP_K
 
         if mode == "dense":
-            scored = self.retrieve_dense(query=query, k=top_k, document_id=document_id, session_id=session_id)
-            return [doc for doc, _ in scored]
+            scored = precomputed_dense if precomputed_dense is not None else self.retrieve_dense(query=query, k=top_k, document_id=document_id, session_id=session_id)
+            return [doc for doc, _ in scored[:top_k]]
         elif mode == "sparse":
-            scored = self.retrieve_bm25(query=query, k=top_k, document_id=document_id, session_id=session_id)
-            return [doc for doc, _ in scored]
+            scored = precomputed_bm25 if precomputed_bm25 is not None else self.retrieve_bm25(query=query, k=top_k, document_id=document_id, session_id=session_id)
+            return [doc for doc, _ in scored[:top_k]]
         else:
-            fused, _ = self.retrieve_hybrid(query=query, k=top_k, document_id=document_id, session_id=session_id)
+            fused, _ = self.retrieve_hybrid(
+                query=query,
+                k=top_k,
+                document_id=document_id,
+                session_id=session_id,
+                precomputed_dense=precomputed_dense,
+                precomputed_bm25=precomputed_bm25,
+            )
             return [doc for doc, _ in fused]
 
     def retrieve_with_scores(

@@ -9,6 +9,7 @@ import gc
 import hashlib
 import io
 from pathlib import Path
+import time
 from typing import List, Optional
 
 from PIL import Image, ImageStat
@@ -169,6 +170,11 @@ class PdfExtractor:
         total_pages = len(reader.pages)
         seen_image_hashes: set[str] = set()
         pdfium_doc = None
+        cloud_vision_enabled = bool(settings.ALLOW_CLOUD_VISION_PROCESSING)
+        max_visual_ops = max(1, int(getattr(settings, "VISION_MAX_CALLS_PER_UPLOAD", 5))) if cloud_vision_enabled else 3
+        max_ocr_seconds = 90.0 if cloud_vision_enabled else 30.0
+        visual_ops_used = 0
+        ocr_started_at = time.monotonic()
 
         try:
             for index, page in enumerate(reader.pages):
@@ -199,16 +205,31 @@ class PdfExtractor:
                         )
                     )
 
-                # 2. Extract embedded raster images on scanned or image-rich pages
+                # 2. Extract embedded raster images bounded tightly to avoid multi-minute OCR timeouts on low-CPU hosts.
+                # When running local-only Tesseract (ALLOW_CLOUD_VISION_PROCESSING=False), skip embedded images on
+                # pages that already have full extractable text so 10+ page illustrated PDFs index in seconds.
                 page_visual_docs_added = 0
                 is_scanned_page = not has_meaningful_text
-                if settings.ENABLE_IMAGE_ANALYSIS and hasattr(page, "images") and page.images:
+                within_ocr_budget = (
+                    visual_ops_used < max_visual_ops
+                    and (time.monotonic() - ocr_started_at) < max_ocr_seconds
+                )
+                allow_embedded_on_page = is_scanned_page or cloud_vision_enabled
+                if (
+                    settings.ENABLE_IMAGE_ANALYSIS
+                    and within_ocr_budget
+                    and allow_embedded_on_page
+                    and hasattr(page, "images")
+                    and page.images
+                ):
                     max_imgs_per_page = 4 if is_scanned_page else 2
 
                     for img_idx, img_obj in enumerate(page.images[:max_imgs_per_page]):
+                        if visual_ops_used >= max_visual_ops or (time.monotonic() - ocr_started_at) >= max_ocr_seconds:
+                            break
                         try:
                             img_data = img_obj.data
-                            if not img_data or len(img_data) < 1000:
+                            if not img_data or len(img_data) < 4096:
                                 continue
 
                             pil_img = Image.open(io.BytesIO(img_data))
@@ -224,6 +245,7 @@ class PdfExtractor:
                                     continue
                                 seen_image_hashes.add(img_hash)
 
+                                visual_ops_used += 1
                                 img_docs = self._extract_docs_from_pil(
                                     pil_img=pil_img,
                                     file_name=file_path.name,
@@ -241,7 +263,11 @@ class PdfExtractor:
                             logger.warning(f"Could not analyze embedded image {img_idx + 1} on page {page_num}: {e}")
 
                 # 3. Full-page rendering fallback (catches vector-outlined PDFs, inline images, or undecodable streams)
-                if settings.ENABLE_IMAGE_ANALYSIS and is_scanned_page and page_visual_docs_added == 0:
+                within_ocr_budget = (
+                    visual_ops_used < max_visual_ops
+                    and (time.monotonic() - ocr_started_at) < max_ocr_seconds
+                )
+                if settings.ENABLE_IMAGE_ANALYSIS and is_scanned_page and page_visual_docs_added == 0 and within_ocr_budget:
                     try:
                         if pdfium_doc is None:
                             import pypdfium2 as pdfium
@@ -251,6 +277,7 @@ class PdfExtractor:
                             f"Page {page_num} of '{file_path.name}' has no embedded text/images; "
                             "rendering full page for Vision/OCR extraction."
                         )
+                        visual_ops_used += 1
                         rendered_docs = self._render_and_extract_page(
                             pdfium_doc=pdfium_doc,
                             page_index=index,

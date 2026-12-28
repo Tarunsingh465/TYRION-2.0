@@ -53,6 +53,8 @@ class RAGChain:
         session_id: str | None = None,
         search_question: str | None = None,
         native_language: str | None = None,
+        precomputed_dense: list | None = None,
+        precomputed_bm25: list | None = None,
     ):
         active_docs = self.retriever._get_active_documents(session_id=session_id)
         clean_history = filter_substantive_history(history)
@@ -60,13 +62,19 @@ class RAGChain:
         intent = classify_query_intent(eff_q, active_docs=active_docs, history=clean_history)
         search_query, _ = build_search_query(eff_q, active_docs=active_docs, history=clean_history)
 
+        extra_pool_kwargs = {}
+        if precomputed_dense is not None:
+            extra_pool_kwargs["precomputed_dense"] = precomputed_dense
+        if precomputed_bm25 is not None:
+            extra_pool_kwargs["precomputed_bm25"] = precomputed_bm25
+
         use_overview = (
             mode == "hybrid"
             and document_id is None
             and (intent.is_overview or intent.has_doc_signal or intent.is_evaluative or intent.is_style_followup)
         )
         if use_overview:
-            overview_limit = max(top_k, 20) if intent.is_overview else max(top_k, 10)
+            overview_limit = max(top_k, 12) if intent.is_overview else max(top_k, 8)
             docs = self.retriever.retrieve_overview(
                 query=search_query,
                 document_id=document_id,
@@ -74,6 +82,7 @@ class RAGChain:
                 mode=mode,
                 session_id=session_id,
                 max_chunks=overview_limit,
+                **extra_pool_kwargs,
             )
         else:
             docs = self.retriever.retrieve(
@@ -82,6 +91,7 @@ class RAGChain:
                 k=top_k,
                 mode=mode,
                 session_id=session_id,
+                **extra_pool_kwargs,
             )
 
         context = _format_context_with_provenance(docs)

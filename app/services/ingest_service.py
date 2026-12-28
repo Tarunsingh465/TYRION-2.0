@@ -1,6 +1,8 @@
+import os
 from pathlib import Path
 import shutil
 from typing import Optional
+from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
@@ -53,64 +55,74 @@ class IngestService:
         max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
 
         paths: list[Path] = []
-        newly_created_paths: list[Path] = []
-
-        for file in files:
-            if not file.filename:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Upload contained a file with no filename.",
-                )
-
-            try:
-                if session_id:
-                    file_path = safe_session_file(Path(UPLOAD_FOLDER), session_id, file.filename)
-                else:
-                    safe_filename = Path(file.filename).name.strip()
-                    if not safe_filename or safe_filename in {".", ".."} or safe_filename.startswith("."):
-                        raise ValueError("Invalid filename.")
-                    file_path = upload_dir / safe_filename
-            except ValueError as e:
-                raise HTTPException(status_code=400, detail=str(e))
-
-            if file_path.name not in existing_docs and len(existing_docs) + len(paths) >= settings.MAX_ACTIVE_DOCS_PER_SESSION:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Session document limit reached (max {settings.MAX_ACTIVE_DOCS_PER_SESSION} files). Please remove unused documents first.",
-                )
-
-            content = await file.read()
-            if not content:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Uploaded file '{file_path.name}' is empty.",
-                )
-            if len(content) > max_bytes:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"File '{file_path.name}' exceeds the {MAX_FILE_SIZE_MB} MB size limit.",
-                )
-
-            existed_before = file_path.exists()
-            with open(file_path, "wb") as buffer:
-                buffer.write(content)
-
-            logger.success(f"Saved: {file_path.name}")
-            paths.append(file_path)
-            if not existed_before:
-                newly_created_paths.append(file_path)
+        file_mappings: list[tuple[Path, Path]] = []
+        existed_before_any = False
+        staging_dir = upload_dir / f".staging_{uuid4().hex[:10]}"
+        staging_dir.mkdir(parents=True, exist_ok=True)
 
         try:
+            for file in files:
+                if not file.filename:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Upload contained a file with no filename.",
+                    )
+
+                try:
+                    if session_id:
+                        final_path = safe_session_file(Path(UPLOAD_FOLDER), session_id, file.filename)
+                    else:
+                        safe_filename = Path(file.filename).name.strip()
+                        if not safe_filename or safe_filename in {".", ".."} or safe_filename.startswith("."):
+                            raise ValueError("Invalid filename.")
+                        final_path = upload_dir / safe_filename
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
+
+                if final_path.name not in existing_docs and len(existing_docs) + len(paths) >= settings.MAX_ACTIVE_DOCS_PER_SESSION:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Session document limit reached (max {settings.MAX_ACTIVE_DOCS_PER_SESSION} files). Please remove unused documents first.",
+                    )
+
+                content = await file.read()
+                if not content:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Uploaded file '{final_path.name}' is empty.",
+                    )
+                if len(content) > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File '{final_path.name}' exceeds the {MAX_FILE_SIZE_MB} MB size limit.",
+                    )
+
+                if final_path.exists():
+                    existed_before_any = True
+
+                # Stage into hidden directory so failed/timed-out uploads NEVER leave ghost files in Knowledge Base
+                staged_path = staging_dir / final_path.name
+                with open(staged_path, "wb") as buffer:
+                    buffer.write(content)
+
+                logger.success(f"Saved: {final_path.name}")
+                paths.append(staged_path)
+                file_mappings.append((staged_path, final_path))
+
             if session_id is not None:
                 result = await run_in_threadpool(
                     self.pipeline.ingest,
                     paths,
                     session_id=session_id,
                     expires_at_epoch=expires_at_epoch,
-                    cleanup_existing=bool(len(newly_created_paths) < len(paths)),
+                    cleanup_existing=existed_before_any,
                 )
             else:
                 result = await run_in_threadpool(self.pipeline.ingest, paths)
+
+            # Atomically promote staged files into active session folder ONLY after indexing succeeds
+            for staged_path, final_path in file_mappings:
+                os.replace(staged_path, final_path)
 
             if session_id:
                 svc = getattr(self, "session_service", None) or SessionService()
@@ -121,20 +133,12 @@ class IngestService:
                 )
 
             return result
+        except HTTPException:
+            raise
         except ValueError as e:
-            for p in newly_created_paths:
-                try:
-                    p.unlink(missing_ok=True)
-                except Exception:
-                    pass
             logger.error(f"Ingestion failed with validation error: {e}")
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
-            for p in newly_created_paths:
-                try:
-                    p.unlink(missing_ok=True)
-                except Exception:
-                    pass
             err_lower = str(e).lower()
             logger.error(f"Ingestion failed with unexpected error: {e}")
             if "429" in err_lower or "resource_exhausted" in err_lower or "quota" in err_lower or "rate limit" in err_lower:
@@ -148,6 +152,8 @@ class IngestService:
                     detail="Document indexing timed out while contacting upstream AI/vector services. Please retry.",
                 )
             raise HTTPException(status_code=500, detail="Document ingestion failed.")
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
     def list_documents(self, session_id: Optional[str] = None) -> list[str]:
         try:

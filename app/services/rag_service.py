@@ -1,4 +1,5 @@
 from pathlib import Path
+import threading
 
 from app.core.config import settings
 from app.core.constants import UPLOAD_FOLDER
@@ -27,6 +28,7 @@ class RagService:
         self.chain = RAGChain()
         self.retriever = Retriever()
         self.vectorstore = PineconeManager()
+        self._thread_cache = threading.local()
 
     def _get_search_query(
         self,
@@ -78,10 +80,11 @@ class RagService:
             eff_q, active_docs=active_docs, history=clean_history
         )
 
-        # 1. Check Dense candidates
+        # 1. Check Dense candidates (fetch 2x top_k so RAGChain reuses pool with 0 duplicate Pinecone RPCs)
+        pool_k = max(top_k * 2, 10)
         dense_results = self.retriever.retrieve_dense(
             query=search_query,
-            k=top_k,
+            k=pool_k,
             document_id=document_id,
             active_docs=active_docs,
             session_id=session_id,
@@ -90,11 +93,14 @@ class RagService:
         # 2. Check BM25 candidates
         bm25_results = self.retriever.retrieve_bm25(
             query=search_query,
-            k=top_k,
+            k=pool_k,
             document_id=document_id,
             active_docs=active_docs,
             session_id=session_id,
         )
+
+        if hasattr(self, "_thread_cache"):
+            self._thread_cache.last_pool = (search_query, dense_results, bm25_results)
 
         corpus_fallback = []
         if not dense_results and not bm25_results and (
@@ -173,7 +179,13 @@ class RagService:
         }
         if retrieval_query:
             rel_kwargs["retrieval_query"] = retrieval_query
+        if hasattr(self, "_thread_cache"):
+            self._thread_cache.last_pool = None
         is_relevant, top_score, results = self._check_relevance(question, **rel_kwargs)
+
+        cached_pool = getattr(getattr(self, "_thread_cache", None), "last_pool", None)
+        if hasattr(self, "_thread_cache"):
+            self._thread_cache.last_pool = None
 
         if not is_relevant:
             return {
@@ -195,6 +207,10 @@ class RagService:
             chain_kwargs["search_question"] = retrieval_query
         if native_language:
             chain_kwargs["native_language"] = native_language
+        if cached_pool is not None:
+            _, cached_dense, cached_bm25 = cached_pool
+            chain_kwargs["precomputed_dense"] = cached_dense
+            chain_kwargs["precomputed_bm25"] = cached_bm25
         response = self.chain.invoke(**chain_kwargs)
 
         sources = []
