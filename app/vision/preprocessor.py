@@ -234,6 +234,9 @@ class ImagePreprocessor:
         - Very small file payloads (< 2.5 KB)
         """
         w, h = img.size
+        if w * h > settings.IMAGE_MAX_PIXELS:
+            return True, f"Dimensions ({w}x{h} = {w*h} px) exceed maximum safe pixel limit ({settings.IMAGE_MAX_PIXELS})"
+
         if w < min_dimension or h < min_dimension:
             return True, f"Dimensions ({w}x{h}) smaller than minimum {min_dimension}px"
 

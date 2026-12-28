@@ -1,6 +1,9 @@
+import gc
 import json
 from pathlib import Path
+import threading
 from typing import Optional, Sequence
+from uuid import uuid4
 
 from langchain_core.documents import Document
 from langchain_pinecone import PineconeVectorStore
@@ -34,11 +37,14 @@ class PineconeManager:
     """
 
     _instance = None
+    _lock = threading.Lock()
 
     def __new__(cls, *args, **kwargs):
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
         return cls._instance
 
     def __init__(self):
@@ -191,18 +197,80 @@ class PineconeManager:
         )
         logger.success(f"Index '{self.index_name}' created.")
 
+    @staticmethod
+    def _sanitize_metadata(meta: dict) -> dict:
+        """Drop None values and coerce unsupported metadata values so Pinecone never rejects a batch."""
+        clean: dict = {}
+        for k, v in (meta or {}).items():
+            if v is None:
+                continue
+            if isinstance(v, (str, int, float, bool)):
+                clean[str(k)] = v
+            elif isinstance(v, list):
+                clean[str(k)] = [str(item) for item in v if item is not None]
+            else:
+                clean[str(k)] = str(v)
+        return clean
+
     def add_documents(
         self,
         documents: Sequence[Document],
         ids: Optional[Sequence[str]] = None,
+        embed_batch_size: int = 50,
+        upsert_batch_size: int = 25,
     ) -> list[str]:
+        if not documents:
+            return []
+
+        docs_list = list(documents)
         if ids is None:
-            extracted_ids = [doc.metadata.get("chunk_id") for doc in documents]
+            extracted_ids = [doc.metadata.get("chunk_id") for doc in docs_list]
             if all(extracted_ids):
-                ids = [str(i) for i in extracted_ids]
-        if ids:
-            return self.vector_store.add_documents(documents, ids=list(ids))
-        return self.vector_store.add_documents(documents)
+                doc_ids = [str(i) for i in extracted_ids]
+            else:
+                doc_ids = [str(uuid4()) for _ in docs_list]
+        else:
+            doc_ids = [str(i) for i in ids]
+            if len(doc_ids) != len(docs_list):
+                raise ValueError(
+                    f"Mismatch between documents ({len(docs_list)}) and ids ({len(doc_ids)})."
+                )
+
+        # Embed in batches of 50 (few Google API calls) and upsert in sub-batches of 25
+        # so every Pinecone HTTP payload stays well under Pinecone's 2 MB request limit
+        # and peak RAM stays flat on 512 MB containers.
+        if hasattr(self, "index") and hasattr(self.index, "upsert") and hasattr(self, "embedding"):
+            text_key = getattr(getattr(self, "vector_store", None), "_text_key", "text") or "text"
+            namespace = getattr(getattr(self, "vector_store", None), "_namespace", None) or None
+            upserted_ids: list[str] = []
+
+            for start in range(0, len(docs_list), max(1, embed_batch_size)):
+                batch_docs = docs_list[start : start + embed_batch_size]
+                batch_ids = doc_ids[start : start + embed_batch_size]
+                texts = [d.page_content for d in batch_docs]
+                vectors = self.embedding.embed_documents(texts)
+
+                payload = []
+                for vec_id, vec_vals, doc in zip(batch_ids, vectors, batch_docs):
+                    meta = self._sanitize_metadata(doc.metadata)
+                    meta[text_key] = doc.page_content
+                    payload.append({"id": vec_id, "values": vec_vals, "metadata": meta})
+
+                for sub_start in range(0, len(payload), max(1, upsert_batch_size)):
+                    sub_batch = payload[sub_start : sub_start + upsert_batch_size]
+                    if namespace:
+                        self.index.upsert(vectors=sub_batch, namespace=namespace)
+                    else:
+                        self.index.upsert(vectors=sub_batch)
+
+                upserted_ids.extend(batch_ids)
+                del vectors, payload
+                if len(docs_list) > embed_batch_size:
+                    gc.collect()
+
+            return upserted_ids
+
+        return self.vector_store.add_documents(docs_list, ids=doc_ids)
 
     def similarity_search(
         self,

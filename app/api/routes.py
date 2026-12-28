@@ -1,4 +1,5 @@
 import threading
+import time
 from typing import Any, Callable, List, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
@@ -80,8 +81,20 @@ session_service = _LazyServiceProxy(_build_session_service)
 cleanup_service = _LazyServiceProxy(_build_cleanup_service)
 
 
+_cleanup_trigger_lock = threading.Lock()
+_last_cleanup_trigger_mono: float = 0.0
+_CLEANUP_TRIGGER_INTERVAL_SECONDS = 60.0
+
+
 def _trigger_background_cleanup() -> None:
-    """Fire-and-forget throttled TTL cleanup without blocking requests or /health."""
+    """Fire-and-forget throttled TTL cleanup without spawning thread storms."""
+    global _last_cleanup_trigger_mono
+    now_mono = time.monotonic()
+    with _cleanup_trigger_lock:
+        if _last_cleanup_trigger_mono and (now_mono - _last_cleanup_trigger_mono) < _CLEANUP_TRIGGER_INTERVAL_SECONDS:
+            return
+        _last_cleanup_trigger_mono = now_mono
+
     def _worker():
         try:
             cleanup_service.cleanup_expired_sessions()

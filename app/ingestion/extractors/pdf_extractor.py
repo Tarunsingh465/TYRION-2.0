@@ -17,6 +17,7 @@ import pypdf
 from langchain_core.documents import Document
 
 from app.core.config import settings
+from app.core.constants import MAX_PDF_PAGES, UploadLimitError
 from app.core.logger import get_logger
 from app.ingestion.cleaner import TextCleaner
 from app.vision.client import get_vision_client
@@ -168,6 +169,12 @@ class PdfExtractor:
 
         documents: List[Document] = []
         total_pages = len(reader.pages)
+        if total_pages > MAX_PDF_PAGES:
+            del reader
+            raise UploadLimitError(
+                f"PDF '{file_path.name}' has {total_pages} pages (max {MAX_PDF_PAGES} pages per upload). "
+                "Please split the PDF into smaller sections."
+            )
         seen_image_hashes: set[str] = set()
         pdfium_doc = None
         cloud_vision_enabled = bool(settings.ALLOW_CLOUD_VISION_PROCESSING)
@@ -311,6 +318,8 @@ class PdfExtractor:
                     pdfium_doc.close()
                 except Exception:
                     pass
+            del reader
+            gc.collect()
 
         if not documents:
             documents.append(

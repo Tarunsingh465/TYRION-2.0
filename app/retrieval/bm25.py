@@ -23,10 +23,11 @@ Where:
 
 import json
 import math
+import os
 import re
 import threading
 import unicodedata
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
 
@@ -99,6 +100,7 @@ class BM25Index:
         self.k1 = k1
         self.b = b
         self.storage_path = storage_path or BM25_STORAGE_FILE
+        self._lock = threading.RLock()
 
         # Inverted index structures:
         # doc_id -> list of tokens
@@ -115,16 +117,17 @@ class BM25Index:
 
     def clear(self) -> None:
         """Wipes the index in memory and on disk."""
-        self.corpus.clear()
-        self.inverted_index.clear()
-        self.tf.clear()
-        self.doc_lengths.clear()
-        self.avgdl = 0.0
-        if self.storage_path.exists():
-            try:
-                self.storage_path.unlink()
-            except Exception as e:
-                logger.warning(f"Could not remove BM25 storage file: {e}")
+        with self._lock:
+            self.corpus.clear()
+            self.inverted_index.clear()
+            self.tf.clear()
+            self.doc_lengths.clear()
+            self.avgdl = 0.0
+            if self.storage_path.exists():
+                try:
+                    self.storage_path.unlink()
+                except Exception as e:
+                    logger.warning(f"Could not remove BM25 storage file: {e}")
 
     def add_documents(self, documents: Sequence[Document]) -> int:
         """
@@ -133,71 +136,75 @@ class BM25Index:
         if not documents:
             return 0
 
-        added_count = 0
-        for doc in documents:
-            chunk_id = doc.metadata.get("chunk_id")
-            if not chunk_id:
-                continue
+        with self._lock:
+            added_count = 0
+            for doc in documents:
+                chunk_id = doc.metadata.get("chunk_id")
+                if not chunk_id:
+                    continue
 
-            tokens = tokenize(doc.page_content)
-            if not tokens:
-                continue
+                tokens = tokenize(doc.page_content)
+                if not tokens:
+                    continue
 
-            self.corpus[chunk_id] = {
-                "page_content": doc.page_content,
-                "metadata": dict(doc.metadata),
-                "tokens": tokens,
-            }
-            self.doc_lengths[chunk_id] = len(tokens)
+                self.corpus[chunk_id] = {
+                    "page_content": doc.page_content,
+                    "metadata": dict(doc.metadata),
+                    "tokens": tokens,
+                }
+                self.doc_lengths[chunk_id] = len(tokens)
 
-            # Update term frequencies and inverted posting list
-            token_counts = Counter(tokens)
-            for token, count in token_counts.items():
-                self.inverted_index[token].add(chunk_id)
-                self.tf[(chunk_id, token)] = count
+                # Update term frequencies and inverted posting list
+                token_counts = Counter(tokens)
+                for token, count in token_counts.items():
+                    self.inverted_index[token].add(chunk_id)
+                    self.tf[(chunk_id, token)] = count
 
-            added_count += 1
+                added_count += 1
 
-        self._recompute_stats()
-        self.save()
-        logger.info(f"BM25: Indexed {added_count} chunk(s). Total corpus size = {len(self.corpus)}.")
-        return added_count
+            self._recompute_stats()
+            self.save()
+            logger.info(f"BM25: Indexed {added_count} chunk(s). Total corpus size = {len(self.corpus)}.")
+            return added_count
 
     def remove_document_by_filename(self, filename: str) -> int:
         """Removes all chunks belonging to a specific uploaded document."""
-        to_remove = [
-            cid for cid, item in self.corpus.items()
-            if item["metadata"].get("file_name") == filename or item["metadata"].get("source") == filename
-        ]
-        return self._remove_chunks(to_remove)
+        with self._lock:
+            to_remove = [
+                cid for cid, item in self.corpus.items()
+                if item["metadata"].get("file_name") == filename or item["metadata"].get("source") == filename
+            ]
+            return self._remove_chunks(to_remove)
 
     def remove_document_by_id(self, document_id: str) -> int:
         """Removes all chunks belonging to a specific document ID."""
-        to_remove = [
-            cid for cid, item in self.corpus.items()
-            if item["metadata"].get("document_id") == document_id
-        ]
-        return self._remove_chunks(to_remove)
+        with self._lock:
+            to_remove = [
+                cid for cid, item in self.corpus.items()
+                if item["metadata"].get("document_id") == document_id
+            ]
+            return self._remove_chunks(to_remove)
 
     def _remove_chunks(self, chunk_ids: List[str]) -> int:
         if not chunk_ids:
             return 0
 
-        for cid in chunk_ids:
-            if cid in self.corpus:
-                tokens = self.corpus[cid]["tokens"]
-                for t in set(tokens):
-                    if t in self.inverted_index:
-                        self.inverted_index[t].discard(cid)
-                        if not self.inverted_index[t]:
-                            del self.inverted_index[t]
-                    self.tf.pop((cid, t), None)
-                del self.corpus[cid]
-                self.doc_lengths.pop(cid, None)
+        with self._lock:
+            for cid in chunk_ids:
+                if cid in self.corpus:
+                    tokens = self.corpus[cid]["tokens"]
+                    for t in set(tokens):
+                        if t in self.inverted_index:
+                            self.inverted_index[t].discard(cid)
+                            if not self.inverted_index[t]:
+                                del self.inverted_index[t]
+                        self.tf.pop((cid, t), None)
+                    del self.corpus[cid]
+                    self.doc_lengths.pop(cid, None)
 
-        self._recompute_stats()
-        self.save()
-        return len(chunk_ids)
+            self._recompute_stats()
+            self.save()
+            return len(chunk_ids)
 
     def _recompute_stats(self) -> None:
         total_docs = len(self.corpus)
@@ -226,122 +233,131 @@ class BM25Index:
         Searches the BM25 index and returns top-K (Document, score) pairs.
         Strictly enforces active-document and session filtering to prevent data leakage.
         """
-        if not self.corpus:
-            return []
+        with self._lock:
+            if not self.corpus:
+                return []
 
-        query_tokens = tokenize(query)
-        if not query_tokens:
-            return []
+            query_tokens = tokenize(query)
+            if not query_tokens:
+                return []
 
-        # Active document filter
-        active_set = set(active_documents) if active_documents is not None else None
+            # Active document filter
+            active_set = set(active_documents) if active_documents is not None else None
 
-        # Filter candidate pool to active documents
-        candidate_chunk_ids: set[str] = set()
-        for token in query_tokens:
-            candidate_chunk_ids.update(self.inverted_index.get(token, set()))
+            # Filter candidate pool to active documents
+            candidate_chunk_ids: set[str] = set()
+            for token in query_tokens:
+                candidate_chunk_ids.update(self.inverted_index.get(token, set()))
 
-        if not candidate_chunk_ids:
-            return []
+            if not candidate_chunk_ids:
+                return []
 
-        n_docs = len(self.corpus)
-        scores: dict[str, float] = defaultdict(float)
+            n_docs = len(self.corpus)
+            scores: dict[str, float] = defaultdict(float)
 
-        for cid in candidate_chunk_ids:
-            item = self.corpus[cid]
-            meta = item["metadata"]
+            for cid in candidate_chunk_ids:
+                item = self.corpus[cid]
+                meta = item["metadata"]
 
-            # Filter 0: Session ID check (defense in depth)
-            if session_id and meta.get("session_id") != session_id:
-                continue
-
-            # Filter 1: Document ID check
-            if document_id and meta.get("document_id") != document_id:
-                continue
-
-            # Filter 2: Active document filename check
-            if active_set is not None:
-                doc_name = meta.get("file_name") or meta.get("source")
-                if doc_name not in active_set:
+                # Filter 0: Session ID check (defense in depth)
+                if session_id and meta.get("session_id") != session_id:
                     continue
 
-            # Compute BM25 score for this chunk
-            doc_len = self.doc_lengths.get(cid, 0)
-            len_norm = 1.0 - self.b + self.b * (doc_len / self.avgdl if self.avgdl > 0 else 1.0)
+                # Filter 1: Document ID check
+                if document_id and meta.get("document_id") != document_id:
+                    continue
 
-            chunk_score = 0.0
-            for token in query_tokens:
-                tf_val = self.tf.get((cid, token), 0)
-                if tf_val > 0:
-                    idf_val = self._idf(token, n_docs)
-                    numerator = tf_val * (self.k1 + 1.0)
-                    denominator = tf_val + self.k1 * len_norm
-                    chunk_score += idf_val * (numerator / denominator)
+                # Filter 2: Active document filename check
+                if active_set is not None:
+                    doc_name = meta.get("file_name") or meta.get("source")
+                    if doc_name not in active_set:
+                        continue
 
-            if chunk_score > 0.0:
-                scores[cid] = chunk_score
+                # Compute BM25 score for this chunk
+                doc_len = self.doc_lengths.get(cid, 0)
+                len_norm = 1.0 - self.b + self.b * (doc_len / self.avgdl if self.avgdl > 0 else 1.0)
 
-        if not scores:
-            return []
+                chunk_score = 0.0
+                for token in query_tokens:
+                    tf_val = self.tf.get((cid, token), 0)
+                    if tf_val > 0:
+                        idf_val = self._idf(token, n_docs)
+                        numerator = tf_val * (self.k1 + 1.0)
+                        denominator = tf_val + self.k1 * len_norm
+                        chunk_score += idf_val * (numerator / denominator)
 
-        # Sort descending by score, tie-break by chunk_id for determinism
-        sorted_chunks = sorted(scores.items(), key=lambda x: (x[1], x[0]), reverse=True)
-        top_results = sorted_chunks[:top_k]
+                if chunk_score > 0.0:
+                    scores[cid] = chunk_score
 
-        results: List[Tuple[Document, float]] = []
-        for cid, score in top_results:
-            item = self.corpus[cid]
-            doc = Document(
-                page_content=item["page_content"],
-                metadata=dict(item["metadata"]),
-            )
-            results.append((doc, float(score)))
+            if not scores:
+                return []
 
-        return results
+            # Sort descending by score, tie-break by chunk_id for determinism
+            sorted_chunks = sorted(scores.items(), key=lambda x: (x[1], x[0]), reverse=True)
+            top_results = sorted_chunks[:top_k]
+
+            results: List[Tuple[Document, float]] = []
+            for cid, score in top_results:
+                item = self.corpus[cid]
+                doc = Document(
+                    page_content=item["page_content"],
+                    metadata=dict(item["metadata"]),
+                )
+                results.append((doc, float(score)))
+
+            return results
 
     def save(self) -> None:
-        """Persists the index to disk."""
-        try:
-            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-            serializable = {
-                "k1": self.k1,
-                "b": self.b,
-                "avgdl": self.avgdl,
-                "corpus": self.corpus,
-            }
-            self.storage_path.write_text(json.dumps(serializable), encoding="utf-8")
-        except Exception as e:
-            logger.warning(f"Could not save BM25 index: {e}")
+        """Atomically persists the index to disk so crashes never leave corrupt JSON."""
+        with self._lock:
+            tmp_path = self.storage_path.with_suffix(f"{self.storage_path.suffix}.tmp")
+            try:
+                self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+                serializable = {
+                    "k1": self.k1,
+                    "b": self.b,
+                    "avgdl": self.avgdl,
+                    "corpus": self.corpus,
+                }
+                tmp_path.write_text(json.dumps(serializable), encoding="utf-8")
+                os.replace(tmp_path, self.storage_path)
+            except Exception as e:
+                logger.warning(f"Could not save BM25 index: {e}")
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     def load(self) -> None:
         """Loads index from disk if present."""
-        if not self.storage_path.exists():
-            return
+        with self._lock:
+            if not self.storage_path.exists():
+                return
 
-        try:
-            data = json.loads(self.storage_path.read_text(encoding="utf-8"))
-            self.k1 = data.get("k1", 1.5)
-            self.b = data.get("b", 0.75)
-            self.avgdl = data.get("avgdl", 0.0)
-            self.corpus = data.get("corpus", {})
+            try:
+                data = json.loads(self.storage_path.read_text(encoding="utf-8"))
+                self.k1 = data.get("k1", 1.5)
+                self.b = data.get("b", 0.75)
+                self.avgdl = data.get("avgdl", 0.0)
+                self.corpus = data.get("corpus", {})
 
-            # Rebuild inverted index and tf tables from corpus
-            self.inverted_index.clear()
-            self.tf.clear()
-            self.doc_lengths.clear()
+                # Rebuild inverted index and tf tables from corpus
+                self.inverted_index.clear()
+                self.tf.clear()
+                self.doc_lengths.clear()
 
-            for cid, item in self.corpus.items():
-                tokens = item.get("tokens", [])
-                self.doc_lengths[cid] = len(tokens)
-                counts = Counter(tokens)
-                for t, count in counts.items():
-                    self.inverted_index[t].add(cid)
-                    self.tf[(cid, t)] = count
+                for cid, item in self.corpus.items():
+                    tokens = item.get("tokens", [])
+                    self.doc_lengths[cid] = len(tokens)
+                    counts = Counter(tokens)
+                    for t, count in counts.items():
+                        self.inverted_index[t].add(cid)
+                        self.tf[(cid, t)] = count
 
-            self._recompute_stats()
-            logger.info(f"Loaded BM25 index with {len(self.corpus)} chunks from '{self.storage_path.name}'.")
-        except Exception as e:
-            logger.warning(f"Failed to load BM25 index from '{self.storage_path}': {e}")
+                self._recompute_stats()
+                logger.info(f"Loaded BM25 index with {len(self.corpus)} chunks from '{self.storage_path.name}'.")
+            except Exception as e:
+                logger.warning(f"Failed to load BM25 index from '{self.storage_path}': {e}")
 
 
 class BM25Manager:
@@ -352,13 +368,14 @@ class BM25Manager:
 
     _instance = None
     _lock = threading.Lock()
+    _MAX_CACHED_SESSIONS = 32
 
     def __new__(cls):
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
-                    cls._instance._indexes: dict[str, BM25Index] = {}
+                    cls._instance._indexes: OrderedDict[str, BM25Index] = OrderedDict()
                     cls._instance._map_lock = threading.Lock()
         return cls._instance
 
@@ -378,6 +395,11 @@ class BM25Manager:
             if idx is None:
                 idx = BM25Index(storage_path=self._path_for_session(sid))
                 self._indexes[sid] = idx
+                while len(self._indexes) > self._MAX_CACHED_SESSIONS:
+                    # Evict least-recently-used index from RAM only (disk JSON remains intact)
+                    self._indexes.popitem(last=False)
+            elif isinstance(self._indexes, OrderedDict):
+                self._indexes.move_to_end(sid)
             return idx
 
     def delete_session_index(self, session_id: str) -> None:

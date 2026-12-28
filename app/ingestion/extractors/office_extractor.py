@@ -4,9 +4,11 @@ Extracts structured hierarchical text, tables, and embedded images from DOCX and
 Preserves slide numbers, image indices, and table associations.
 """
 
+import gc
 import hashlib
 import io
 from pathlib import Path
+import time
 from typing import List
 
 from PIL import Image
@@ -58,7 +60,6 @@ class OfficeExtractor:
             raise ValueError(f"Malformed or unreadable DOCX file: {e}")
 
         documents: List[Document] = []
-        seen_pptx_hashes: set[str] = set()
         current_section = "General / Introduction"
         current_block: List[str] = []
         approx_page = 1
@@ -116,55 +117,73 @@ class OfficeExtractor:
         if current_block:
             flush_block(current_section)
 
-        # 2. Extract embedded images in DOCX if vision analysis enabled
-        if settings.ENABLE_IMAGE_ANALYSIS and hasattr(doc, "part"):
+        # 2. Extract embedded images in DOCX with whole-document OCR cap, deadline, and proper cleanup
+        cloud_vision_enabled = bool(settings.ALLOW_CLOUD_VISION_PROCESSING)
+        max_visual_ops = max(1, int(getattr(settings, "VISION_MAX_CALLS_PER_UPLOAD", 5))) if cloud_vision_enabled else 3
+        max_ocr_seconds = 90.0 if cloud_vision_enabled else 30.0
+        min_img_bytes = 1500 if cloud_vision_enabled else 4096
+        has_meaningful_doc_text = sum(len(d.page_content) for d in documents) >= 50
+        allow_embedded = cloud_vision_enabled or not has_meaningful_doc_text
+        if settings.ENABLE_IMAGE_ANALYSIS and allow_embedded and hasattr(doc, "part"):
             img_counter = 0
+            visual_ops_used = 0
+            ocr_started_at = time.monotonic()
             seen_docx_hashes: set[str] = set()
             for rel in doc.part.related_parts.values():
+                if visual_ops_used >= max_visual_ops or (time.monotonic() - ocr_started_at) >= max_ocr_seconds:
+                    break
                 if "image" in rel.content_type:
                     img_counter += 1
-                    if img_counter > 8:  # Cap at 8 images per doc to avoid excessive token use
-                        break
                     try:
                         raw_img_bytes = rel.blob
-                        if len(raw_img_bytes) < 1500:
+                        if not raw_img_bytes or len(raw_img_bytes) < min_img_bytes:
                             continue
                         pil_img = Image.open(io.BytesIO(raw_img_bytes))
-                        is_dec, reason = self.preprocessor.is_decorative_or_ignorable(pil_img, raw_img_bytes)
-                        if is_dec:
-                            continue
+                        try:
+                            is_dec, reason = self.preprocessor.is_decorative_or_ignorable(pil_img, raw_img_bytes)
+                            if is_dec:
+                                continue
 
-                        img_hash = hashlib.sha256(raw_img_bytes).hexdigest()
-                        if img_hash in seen_docx_hashes:
-                            continue
-                        seen_docx_hashes.add(img_hash)
+                            img_hash = hashlib.sha256(raw_img_bytes).hexdigest()
+                            if img_hash in seen_docx_hashes:
+                                continue
+                            seen_docx_hashes.add(img_hash)
 
-                        frames = self.preprocessor.load_and_preprocess(pil_img)
-                        for f_img, f_meta in frames:
-                            v_res = self.vision_client.analyze_image(
-                                image=f_img,
-                                prompt_hint=f"DOCX embedded image {img_counter} from {file_path.name}",
-                                metadata=f_meta,
-                            )
-                            v_md = v_res.to_rag_markdown()
-                            if v_md.strip():
-                                documents.append(
-                                    Document(
-                                        page_content=v_md,
-                                        metadata={
-                                            "source": file_path.name,
-                                            "page": approx_page,
-                                            "image_index": img_counter,
-                                            "file_type": ".docx",
-                                            "doc_type": "docx_embedded_image",
-                                            "extraction_method": v_res.metadata.get("provider", "gemini-vision"),
-                                            "technical_labels": v_res.technical_labels[:10],
-                                            "units_and_measurements": v_res.units_and_measurements[:10],
-                                        },
+                            frames = self.preprocessor.load_and_preprocess(pil_img)
+                            for f_img, f_meta in frames:
+                                try:
+                                    if visual_ops_used >= max_visual_ops or (time.monotonic() - ocr_started_at) >= max_ocr_seconds:
+                                        break
+                                    visual_ops_used += 1
+                                    v_res = self.vision_client.analyze_image(
+                                        image=f_img,
+                                        prompt_hint=f"DOCX embedded image {img_counter} from {file_path.name}",
+                                        metadata=f_meta,
                                     )
-                                )
+                                    v_md = v_res.to_rag_markdown()
+                                    if v_md.strip():
+                                        documents.append(
+                                            Document(
+                                                page_content=v_md,
+                                                metadata={
+                                                    "source": file_path.name,
+                                                    "page": approx_page,
+                                                    "image_index": img_counter,
+                                                    "file_type": ".docx",
+                                                    "doc_type": "docx_embedded_image",
+                                                    "extraction_method": v_res.metadata.get("provider", "gemini-vision"),
+                                                    "technical_labels": v_res.technical_labels[:10],
+                                                    "units_and_measurements": v_res.units_and_measurements[:10],
+                                                },
+                                            )
+                                        )
+                                finally:
+                                    f_img.close()
+                        finally:
+                            pil_img.close()
                     except Exception as e:
                         logger.debug(f"Failed to process embedded image {img_counter} in DOCX: {e}")
+            gc.collect()
 
         logger.info(f"Extracted {len(documents)} structured block(s) from DOCX '{file_path.name}'")
         return documents
@@ -201,10 +220,17 @@ class OfficeExtractor:
 
         documents: List[Document] = []
         seen_pptx_hashes: set[str] = set()
+        cloud_vision_enabled = bool(settings.ALLOW_CLOUD_VISION_PROCESSING)
+        max_visual_ops = max(1, int(getattr(settings, "VISION_MAX_CALLS_PER_UPLOAD", 5))) if cloud_vision_enabled else 3
+        max_ocr_seconds = 90.0 if cloud_vision_enabled else 30.0
+        min_img_bytes = 1500 if cloud_vision_enabled else 4096
+        visual_ops_used = 0
+        ocr_started_at = time.monotonic()
 
         for slide_idx, slide in enumerate(prs.slides, start=1):
             slide_parts: List[str] = []
             has_table = False
+            pending_images: List[tuple[int, bytes]] = []
             img_index_on_slide = 0
 
             for shape in slide.shapes:
@@ -223,13 +249,27 @@ class OfficeExtractor:
                     if table_lines:
                         slide_parts.append("\n".join(table_lines))
 
-                # Check for embedded image on slide
+                # Defer embedded image OCR until slide text length is known (so local-only mode skips images on text slides)
                 elif settings.ENABLE_IMAGE_ANALYSIS and hasattr(shape, "image"):
                     img_index_on_slide += 1
                     try:
                         raw_blob = shape.image.blob
-                        if len(raw_blob) > 1500:
-                            pil_img = Image.open(io.BytesIO(raw_blob))
+                        if raw_blob and len(raw_blob) >= min_img_bytes:
+                            pending_images.append((img_index_on_slide, raw_blob))
+                    except Exception as e:
+                        logger.debug(f"Failed to read PPTX slide image: {e}")
+
+            content = "\n".join(slide_parts).strip()
+            has_slide_text = len(content) >= 50
+            allow_slide_images = cloud_vision_enabled or not has_slide_text
+
+            if allow_slide_images and pending_images:
+                for img_idx, raw_blob in pending_images[:4]:
+                    if visual_ops_used >= max_visual_ops or (time.monotonic() - ocr_started_at) >= max_ocr_seconds:
+                        break
+                    try:
+                        pil_img = Image.open(io.BytesIO(raw_blob))
+                        try:
                             is_dec, reason = self.preprocessor.is_decorative_or_ignorable(pil_img, raw_blob)
                             if is_dec:
                                 continue
@@ -241,33 +281,40 @@ class OfficeExtractor:
 
                             frames = self.preprocessor.load_and_preprocess(pil_img)
                             for f_img, f_meta in frames:
-                                v_res = self.vision_client.analyze_image(
-                                    image=f_img,
-                                    prompt_hint=f"PPTX Slide {slide_idx} Image from {file_path.name}",
-                                    metadata=f_meta,
-                                )
-                                v_md = v_res.to_rag_markdown()
-                                if v_md.strip():
-                                    documents.append(
-                                        Document(
-                                            page_content=v_md,
-                                            metadata={
-                                                "source": file_path.name,
-                                                "page": slide_idx,
-                                                "slide_number": slide_idx,
-                                                "image_index": img_index_on_slide,
-                                                "file_type": ".pptx",
-                                                "doc_type": "pptx_embedded_image",
-                                                "extraction_method": v_res.metadata.get("provider", "gemini-vision"),
-                                                "technical_labels": v_res.technical_labels[:10],
-                                                "units_and_measurements": v_res.units_and_measurements[:10],
-                                            },
-                                        )
+                                try:
+                                    if visual_ops_used >= max_visual_ops or (time.monotonic() - ocr_started_at) >= max_ocr_seconds:
+                                        break
+                                    visual_ops_used += 1
+                                    v_res = self.vision_client.analyze_image(
+                                        image=f_img,
+                                        prompt_hint=f"PPTX Slide {slide_idx} Image from {file_path.name}",
+                                        metadata=f_meta,
                                     )
+                                    v_md = v_res.to_rag_markdown()
+                                    if v_md.strip():
+                                        documents.append(
+                                            Document(
+                                                page_content=v_md,
+                                                metadata={
+                                                    "source": file_path.name,
+                                                    "page": slide_idx,
+                                                    "slide_number": slide_idx,
+                                                    "image_index": img_idx,
+                                                    "file_type": ".pptx",
+                                                    "doc_type": "pptx_embedded_image",
+                                                    "extraction_method": v_res.metadata.get("provider", "gemini-vision"),
+                                                    "technical_labels": v_res.technical_labels[:10],
+                                                    "units_and_measurements": v_res.units_and_measurements[:10],
+                                                },
+                                            )
+                                        )
+                                finally:
+                                    f_img.close()
+                        finally:
+                            pil_img.close()
                     except Exception as e:
                         logger.debug(f"Failed to extract PPTX slide image: {e}")
 
-            content = "\n".join(slide_parts).strip()
             if not content:
                 content = f"[Slide {slide_idx}: Visual/Diagrammatic slide with no extractable text]"
 
@@ -284,6 +331,8 @@ class OfficeExtractor:
                     },
                 )
             )
+        if visual_ops_used > 0:
+            gc.collect()
 
         if not documents:
             documents.append(

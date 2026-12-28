@@ -82,9 +82,18 @@ MAX_CHUNK_SIZE = 2000
 # ==========================================
 
 MAX_FILE_SIZE_MB = 20
+MAX_TOTAL_UPLOAD_MB = 25
+MAX_PDF_PAGES = 150
+MAX_TABULAR_ROWS = 5000
+MAX_CHUNKS_PER_UPLOAD = 250
 
 UPLOAD_FOLDER = "data/uploads"
 BM25_FOLDER = "data/bm25"
+
+
+class UploadLimitError(ValueError):
+    """Raised when an uploaded document exceeds safe size, page, row, or chunk limits."""
+    pass
 
 # ==========================================
 # Status Messages

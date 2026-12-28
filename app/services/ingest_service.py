@@ -8,7 +8,7 @@ from fastapi import HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
-from app.core.constants import MAX_FILE_SIZE_MB, UPLOAD_FOLDER
+from app.core.constants import MAX_FILE_SIZE_MB, MAX_TOTAL_UPLOAD_MB, UPLOAD_FOLDER, UploadLimitError
 from app.core.logger import get_logger
 from app.core.security import safe_session_dir, safe_session_file
 from app.ingestion.pipeline import IngestionPipeline
@@ -53,6 +53,9 @@ class IngestService:
         upload_dir.mkdir(parents=True, exist_ok=True)
         existing_docs = set(self.list_documents(session_id=session_id))
         max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+        max_total_bytes = MAX_TOTAL_UPLOAD_MB * 1024 * 1024
+        total_upload_bytes = 0
+        read_chunk_size = 1024 * 1024  # Stream in 1 MB chunks to avoid 20-200 MB RAM spikes
 
         paths: list[Path] = []
         file_mappings: list[tuple[Path, Path]] = []
@@ -85,27 +88,39 @@ class IngestService:
                         detail=f"Session document limit reached (max {settings.MAX_ACTIVE_DOCS_PER_SESSION} files). Please remove unused documents first.",
                     )
 
-                content = await file.read()
-                if not content:
+                if final_path.exists():
+                    existed_before_any = True
+
+                # Stream straight into hidden staging dir so large uploads never spike RAM
+                # and failed/timed-out uploads NEVER leave ghost files in Knowledge Base.
+                staged_path = staging_dir / final_path.name
+                file_bytes = 0
+                with open(staged_path, "wb") as buffer:
+                    while True:
+                        chunk = await file.read(read_chunk_size)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        total_upload_bytes += len(chunk)
+                        if file_bytes > max_bytes:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"File '{final_path.name}' exceeds the {MAX_FILE_SIZE_MB} MB size limit.",
+                            )
+                        if total_upload_bytes > max_total_bytes:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Total upload batch exceeds the {MAX_TOTAL_UPLOAD_MB} MB limit. Upload fewer or smaller files at once.",
+                            )
+                        buffer.write(chunk)
+
+                if file_bytes == 0:
                     raise HTTPException(
                         status_code=400,
                         detail=f"Uploaded file '{final_path.name}' is empty.",
                     )
-                if len(content) > max_bytes:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"File '{final_path.name}' exceeds the {MAX_FILE_SIZE_MB} MB size limit.",
-                    )
 
-                if final_path.exists():
-                    existed_before_any = True
-
-                # Stage into hidden directory so failed/timed-out uploads NEVER leave ghost files in Knowledge Base
-                staged_path = staging_dir / final_path.name
-                with open(staged_path, "wb") as buffer:
-                    buffer.write(content)
-
-                logger.success(f"Saved: {final_path.name}")
+                logger.success(f"Saved: {final_path.name} ({file_bytes / 1024:.1f} KB)")
                 paths.append(staged_path)
                 file_mappings.append((staged_path, final_path))
 
@@ -135,6 +150,9 @@ class IngestService:
             return result
         except HTTPException:
             raise
+        except UploadLimitError as e:
+            logger.warning(f"Upload rejected by resource limit: {e}")
+            raise HTTPException(status_code=413, detail=str(e))
         except ValueError as e:
             logger.error(f"Ingestion failed with validation error: {e}")
             raise HTTPException(status_code=400, detail=str(e))

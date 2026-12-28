@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List, Optional, Union
 from uuid import uuid4
 
+from app.core.constants import MAX_CHUNKS_PER_UPLOAD, UploadLimitError
 from app.core.engineering import classify_engineering_domain
 from app.core.logger import get_logger
 from app.ingestion.loader import DocumentLoader
@@ -44,8 +45,11 @@ class IngestionPipeline:
             file_paths = [file_paths]
 
         if chunk_strategy and chunk_strategy != self.chunk_strategy:
-            self.chunk_strategy = chunk_strategy
-            self.splitter = DocumentSplitter(strategy=chunk_strategy)
+            splitter = DocumentSplitter(strategy=chunk_strategy)
+            effective_strategy = chunk_strategy
+        else:
+            splitter = self.splitter
+            effective_strategy = self.chunk_strategy
 
         bm25_idx = self.bm25_manager.get_index(session_id) if session_id else self.bm25_index
 
@@ -56,7 +60,7 @@ class IngestionPipeline:
         document_records = []
 
         logger.info(
-            f"Starting ingestion of {len(file_paths)} file(s) with chunk_strategy='{self.chunk_strategy}'"
+            f"Starting ingestion of {len(file_paths)} file(s) with chunk_strategy='{effective_strategy}'"
             + (f" (session={session_id[:8]}...)" if session_id else "")
             + "."
         )
@@ -65,21 +69,6 @@ class IngestionPipeline:
             file_path = Path(file_path)
 
             logger.info(f"Processing '{file_path.name}'")
-
-            # Clean previous vectors & BM25 entries only when overwriting an existing file (saves 2 remote Pinecone calls per new file)
-            if cleanup_existing:
-                try:
-                    self.vector_store.delete_document_for_session(file_path.name, session_id=session_id)
-                    logger.info(f"Cleared previous vectors for '{file_path.name}' from Pinecone.")
-                except Exception as e:
-                    logger.debug(f"Previous vector cleanup notice for '{file_path.name}': {e}")
-
-                try:
-                    removed_bm25 = bm25_idx.remove_document_by_filename(file_path.name)
-                    if removed_bm25 > 0:
-                        logger.info(f"Cleared {removed_bm25} stale BM25 chunk(s) for '{file_path.name}'.")
-                except Exception as e:
-                    logger.debug(f"Previous BM25 cleanup notice for '{file_path.name}': {e}")
 
             document_id = str(uuid4())
             documents = self.loader.load(file_path)
@@ -125,8 +114,13 @@ class IngestionPipeline:
 
             logger.info(f"Assigned document_id={document_id} to '{file_path.name}'")
 
-        # Split documents into chunks with full metadata retention
-        chunks = self.splitter.split(all_documents, session_id=session_id)
+        # Split documents into chunks and enforce safe chunk budget BEFORE touching Pinecone/BM25
+        chunks = splitter.split(all_documents, session_id=session_id)
+        if len(chunks) > MAX_CHUNKS_PER_UPLOAD:
+            raise UploadLimitError(
+                f"Document produced {len(chunks)} chunks (max {MAX_CHUNKS_PER_UPLOAD} per upload) "
+                "to prevent server timeouts and memory exhaustion. Please upload a shorter section or fewer pages."
+            )
 
         chunk_counts_by_doc: dict[str, int] = {}
         for chunk in chunks:
@@ -134,6 +128,23 @@ class IngestionPipeline:
             chunk_counts_by_doc[did] = chunk_counts_by_doc.get(did, 0) + 1
         for rec in document_records:
             rec["chunk_count"] = chunk_counts_by_doc.get(rec["document_id"], 0)
+
+        # Clean previous vectors & BM25 entries ONLY after new files loaded, split, and passed validation
+        # so a corrupt/oversized re-upload never destroys existing indexed content.
+        if cleanup_existing:
+            for fname in processed_files:
+                try:
+                    self.vector_store.delete_document_for_session(fname, session_id=session_id)
+                    logger.info(f"Cleared previous vectors for '{fname}' from Pinecone.")
+                except Exception as e:
+                    logger.debug(f"Previous vector cleanup notice for '{fname}': {e}")
+
+                try:
+                    removed_bm25 = bm25_idx.remove_document_by_filename(fname)
+                    if removed_bm25 > 0:
+                        logger.info(f"Cleared {removed_bm25} stale BM25 chunk(s) for '{fname}'.")
+                except Exception as e:
+                    logger.debug(f"Previous BM25 cleanup notice for '{fname}': {e}")
 
         # Index into Pinecone (Dense)
         ids = self.vector_store.add_documents(chunks)
@@ -159,6 +170,6 @@ class IngestionPipeline:
             "vector_ids": ids,
             "document_ids": document_ids,
             "document_records": document_records,
-            "chunk_strategy": self.chunk_strategy,
+            "chunk_strategy": effective_strategy,
             "disciplines": list(dict.fromkeys(disciplines_detected)),
         }
