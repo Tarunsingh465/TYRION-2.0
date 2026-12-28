@@ -136,7 +136,7 @@ def ensure_backend_session(force_new: bool = False) -> bool:
             f"{API_URL}/session/start",
             json=_extract_visitor_telemetry(),
             headers=_backend_headers(include_session=False),
-            timeout=8,
+            timeout=20 if IS_REMOTE_BACKEND else 8,
         )
         if resp.status_code == 200:
             payload = resp.json()
@@ -216,6 +216,18 @@ def _validate_and_prepare_files(raw_files) -> tuple[list[tuple[str, bytes, str]]
     return valid_payloads, errors
 
 
+def _extract_error_detail(response: requests.Response) -> str:
+    """Extract clean 'detail' field from FastAPI error JSON without dumping HTML."""
+    try:
+        payload = response.json()
+        if isinstance(payload, dict) and payload.get("detail"):
+            return str(payload["detail"])
+    except Exception:
+        pass
+    text = (response.text or "").strip()
+    return text[:300] if text else f"HTTP {response.status_code}"
+
+
 def _upload_files_to_backend(payload_files: list[tuple[str, bytes, str]]) -> tuple[dict | None, str | None]:
     """Upload validated files into the caller's isolated backend session."""
     multipart_files = [("files", item) for item in payload_files]
@@ -225,23 +237,28 @@ def _upload_files_to_backend(payload_files: list[tuple[str, bytes, str]]) -> tup
             f"{API_URL}/upload",
             files=multipart_files,
             headers=_backend_headers(),
-            timeout=120,
+            timeout=150,
         )
         if response.status_code == 401 and ensure_backend_session(force_new=True):
             response = requests.post(
                 f"{API_URL}/upload",
                 files=multipart_files,
                 headers=_backend_headers(),
-                timeout=120,
+                timeout=150,
             )
 
         if response.status_code == 200:
             result = response.json()
             st.session_state.last_upload_summary = result
             return result, None
-        return None, response.text
+        return None, _extract_error_detail(response)
     except requests.exceptions.ConnectionError:
         return None, "Cannot connect to backend server."
+    except requests.exceptions.ReadTimeout:
+        return None, (
+            "Upload timed out while indexing on the backend (large/scanned files or slow upstream embedding API). "
+            "Please retry with a smaller file or wait a moment."
+        )
     except Exception as e:
         return None, f"Backend Error: {e}"
 
@@ -497,13 +514,13 @@ def render_sidebar(is_online: bool) -> None:
                 response = requests.get(
                     f"{API_URL}/documents",
                     headers=_backend_headers(),
-                    timeout=10,
+                    timeout=25 if IS_REMOTE_BACKEND else 10,
                 )
                 if response.status_code == 401 and ensure_backend_session(force_new=True):
                     response = requests.get(
                         f"{API_URL}/documents",
                         headers=_backend_headers(),
-                        timeout=10,
+                        timeout=25 if IS_REMOTE_BACKEND else 10,
                     )
                 if response.status_code == 200:
                     data = response.json()
@@ -589,8 +606,10 @@ def render_sidebar(is_online: bool) -> None:
                                     st.error(f"Failed to clear knowledge base: {e}")
                 else:
                     st.warning("Could not fetch document list.")
+            except requests.exceptions.Timeout:
+                st.warning("⏳ Timed out loading documents (backend busy — please retry in a moment).")
             except Exception:
-                st.warning("Backend Offline (unable to load documents)")
+                st.warning("⚠️ Unable to load documents right now.")
         else:
             st.warning("⚠️ Backend Offline")
 
@@ -942,11 +961,19 @@ with tab_chat:
                                         }
                                     )
                                 else:
-                                    err_msg = f"Error {response.status_code}: {response.text}"
+                                    err_msg = f"Error {response.status_code}: {_extract_error_detail(response)}"
                                     st.error(err_msg)
                                     st.session_state.messages.append({"role": "assistant", "content": err_msg})
                             except requests.exceptions.ConnectionError:
-                                err_msg = "⚠️ Cannot connect to backend server. Is FastAPI running on port 8000?"
+                                err_msg = (
+                                    "⚠️ Cannot connect to the cloud backend right now. Please click **Wake / Retry Backend** above and try again."
+                                    if IS_REMOTE_BACKEND
+                                    else "⚠️ Cannot connect to backend server. Is FastAPI running on port 8000?"
+                                )
+                                st.error(err_msg)
+                                st.session_state.messages.append({"role": "assistant", "content": err_msg})
+                            except requests.exceptions.ReadTimeout:
+                                err_msg = "⏳ Request timed out while generating the response. Please retry in a moment."
                                 st.error(err_msg)
                                 st.session_state.messages.append({"role": "assistant", "content": err_msg})
                             except Exception as e:

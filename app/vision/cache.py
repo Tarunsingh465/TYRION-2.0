@@ -6,6 +6,7 @@ Eliminates redundant vision API calls by indexing image findings by SHA-256 byte
 Ensures identical images uploaded repeatedly consume 0 Gemini API credits or quota tokens.
 """
 
+from collections import OrderedDict
 import hashlib
 import json
 import threading
@@ -37,16 +38,28 @@ class ImageVisionCache:
                 cls._instance._initialized = False
             return cls._instance
 
-    def __init__(self, cache_dir: Optional[Union[str, Path]] = None):
+    def __init__(self, cache_dir: Optional[Union[str, Path]] = None, max_memory_items: int = 24):
         if getattr(self, "_initialized", False):
             return
 
         self.cache_dir = Path(cache_dir or getattr(settings, "VISION_CACHE_DIR", ".cache/vision"))
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._memory_cache: dict[str, VisionExtractionResult] = {}
+        self.max_memory_items = max(1, int(max_memory_items))
+        self._memory_cache: OrderedDict[str, VisionExtractionResult] = OrderedDict()
         self._rw_lock = threading.Lock()
         self._initialized = True
-        logger.info(f"ImageVisionCache initialized at '{self.cache_dir}'.")
+        logger.info(f"ImageVisionCache initialized at '{self.cache_dir}' (mem_lru={self.max_memory_items}).")
+
+    def _put_memory(self, key: str, result: VisionExtractionResult) -> None:
+        max_items = getattr(self, "max_memory_items", 24)
+        self._memory_cache[key] = result
+        if isinstance(self._memory_cache, OrderedDict):
+            self._memory_cache.move_to_end(key)
+            while len(self._memory_cache) > max_items:
+                self._memory_cache.popitem(last=False)
+        else:
+            while len(self._memory_cache) > max_items:
+                self._memory_cache.pop(next(iter(self._memory_cache)))
 
     @staticmethod
     def compute_sha256(raw_bytes: bytes) -> str:
@@ -74,6 +87,8 @@ class ImageVisionCache:
             # 1. Tier 1: In-memory hit
             if cache_key in self._memory_cache:
                 logger.info(f"Vision Cache HIT (Memory): {image_hash[:12]}... (0 API tokens consumed)")
+                if isinstance(self._memory_cache, OrderedDict):
+                    self._memory_cache.move_to_end(cache_key)
                 res = self._memory_cache[cache_key]
                 meta = res.metadata.copy() if res.metadata else {}
                 meta["from_cache"] = True
@@ -90,7 +105,7 @@ class ImageVisionCache:
                     meta["from_cache"] = True
                     meta["image_sha256"] = image_hash
                     res = res.model_copy(update={"metadata": meta})
-                    self._memory_cache[cache_key] = res
+                    self._put_memory(cache_key, res)
                     logger.info(f"Vision Cache HIT (Disk): {image_hash[:12]}... (0 API tokens consumed)")
                     return res
                 except Exception as e:
@@ -120,7 +135,7 @@ class ImageVisionCache:
         persisted_result = result.model_copy(update={"metadata": meta})
 
         with self._rw_lock:
-            self._memory_cache[cache_key] = persisted_result
+            self._put_memory(cache_key, persisted_result)
             cache_file = self.cache_dir / f"{cache_key}.json"
             try:
                 cache_file.write_text(persisted_result.model_dump_json(indent=2), encoding="utf-8")

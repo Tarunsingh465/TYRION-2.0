@@ -1,3 +1,4 @@
+import gc
 from pathlib import Path
 from typing import List, Optional, Union
 from uuid import uuid4
@@ -37,6 +38,7 @@ class IngestionPipeline:
         chunk_strategy: Optional[ChunkStrategy] = None,
         session_id: Optional[str] = None,
         expires_at_epoch: Optional[int] = None,
+        cleanup_existing: bool = True,
     ):
         if not isinstance(file_paths, list):
             file_paths = [file_paths]
@@ -64,19 +66,20 @@ class IngestionPipeline:
 
             logger.info(f"Processing '{file_path.name}'")
 
-            # Clean previous vectors & BM25 entries if file was re-uploaded within the same scope
-            try:
-                self.vector_store.delete_document_for_session(file_path.name, session_id=session_id)
-                logger.info(f"Cleared previous vectors for '{file_path.name}' from Pinecone.")
-            except Exception as e:
-                logger.debug(f"Previous vector cleanup notice for '{file_path.name}': {e}")
+            # Clean previous vectors & BM25 entries only when overwriting an existing file (saves 2 remote Pinecone calls per new file)
+            if cleanup_existing:
+                try:
+                    self.vector_store.delete_document_for_session(file_path.name, session_id=session_id)
+                    logger.info(f"Cleared previous vectors for '{file_path.name}' from Pinecone.")
+                except Exception as e:
+                    logger.debug(f"Previous vector cleanup notice for '{file_path.name}': {e}")
 
-            try:
-                removed_bm25 = bm25_idx.remove_document_by_filename(file_path.name)
-                if removed_bm25 > 0:
-                    logger.info(f"Cleared {removed_bm25} stale BM25 chunk(s) for '{file_path.name}'.")
-            except Exception as e:
-                logger.debug(f"Previous BM25 cleanup notice for '{file_path.name}': {e}")
+                try:
+                    removed_bm25 = bm25_idx.remove_document_by_filename(file_path.name)
+                    if removed_bm25 > 0:
+                        logger.info(f"Cleared {removed_bm25} stale BM25 chunk(s) for '{file_path.name}'.")
+                except Exception as e:
+                    logger.debug(f"Previous BM25 cleanup notice for '{file_path.name}': {e}")
 
             document_id = str(uuid4())
             documents = self.loader.load(file_path)
@@ -144,10 +147,15 @@ class IngestionPipeline:
             f"(Dense vectors={len(ids)}, BM25 chunks={bm25_count})"
         )
 
+        docs_count = len(all_documents)
+        chunks_count = len(chunks)
+        del all_documents, chunks
+        gc.collect()
+
         return {
             "files": processed_files,
-            "documents": len(all_documents),
-            "chunks": len(chunks),
+            "documents": docs_count,
+            "chunks": chunks_count,
             "vector_ids": ids,
             "document_ids": document_ids,
             "document_records": document_records,

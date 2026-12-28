@@ -163,6 +163,51 @@ async def upload_documents(
     )
 
 
+def _lightweight_list_documents(session_id: Optional[str] = None) -> tuple[list[str], list[dict], dict]:
+    """
+    List session files, metadata, and chunking config WITHOUT initializing
+    Pinecone, Gemini Vision, Embedder, or DocumentLoader.
+    """
+    from pathlib import Path
+    from app.core.constants import UPLOAD_FOLDER
+    from app.core.security import safe_session_dir
+
+    chunking = {
+        "strategy": "medium",
+        "chunk_size": settings.CHUNK_SIZE,
+        "chunk_overlap": settings.CHUNK_OVERLAP,
+    }
+    base_dir = Path(UPLOAD_FOLDER)
+    try:
+        upload_dir = safe_session_dir(base_dir, session_id) if session_id else base_dir
+    except ValueError:
+        return [], [], chunking
+
+    if not upload_dir.exists():
+        return [], [], chunking
+
+    names = sorted(
+        f.name for f in upload_dir.iterdir()
+        if f.is_file() and not f.name.startswith(".")
+    )
+    if not names:
+        return [], [], chunking
+
+    meta_map = session_service.get_session_documents_map(session_id) if session_id else {}
+    details = [
+        {
+            "file_name": name,
+            "file_type": meta_map.get(name, {}).get("file_type") or Path(name).suffix.lower(),
+            "doc_type": meta_map.get(name, {}).get("doc_type") or "document",
+            "discipline": meta_map.get(name, {}).get("discipline") or "general",
+            "chunk_count": int(meta_map.get(name, {}).get("chunk_count", 0)),
+            "uploaded_at": meta_map.get(name, {}).get("uploaded_at"),
+        }
+        for name in names
+    ]
+    return names, details, chunking
+
+
 @router.get(
     "/documents",
     summary="List Uploaded Documents",
@@ -170,9 +215,7 @@ async def upload_documents(
 def list_documents(
     session=Depends(require_session),
 ):
-    docs = ingest_service.list_documents(session_id=session.session_id)
-    details = ingest_service.list_document_details(session_id=session.session_id)
-    chunking = ingest_service.get_chunking_config()
+    docs, details, chunking = _lightweight_list_documents(session_id=session.session_id)
     return {
         "documents": docs,
         "document_details": details,

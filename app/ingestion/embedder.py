@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import hashlib
 import json
 from pathlib import Path
@@ -27,15 +28,27 @@ class EmbeddingCache:
                 cls._instance._initialized = False
             return cls._instance
 
-    def __init__(self, cache_dir: Optional[str] = None):
+    def __init__(self, cache_dir: Optional[str] = None, max_memory_items: int = 128):
         if getattr(self, "_initialized", False):
             return
         self.cache_dir = Path(cache_dir or getattr(settings, "EMBEDDING_CACHE_DIR", ".cache/embeddings"))
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._memory_cache: dict[str, list[float]] = {}
+        self.max_memory_items = max(1, int(max_memory_items))
+        self._memory_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._rw_lock = threading.Lock()
         self._initialized = True
-        logger.info(f"EmbeddingCache initialized at '{self.cache_dir}'.")
+        logger.info(f"EmbeddingCache initialized at '{self.cache_dir}' (mem_lru={self.max_memory_items}).")
+
+    def _put_memory(self, key: str, vector: list[float]) -> None:
+        max_items = getattr(self, "max_memory_items", 128)
+        self._memory_cache[key] = vector
+        if isinstance(self._memory_cache, OrderedDict):
+            self._memory_cache.move_to_end(key)
+            while len(self._memory_cache) > max_items:
+                self._memory_cache.popitem(last=False)
+        else:
+            while len(self._memory_cache) > max_items:
+                self._memory_cache.pop(next(iter(self._memory_cache)))
 
     @staticmethod
     def hash_text(text: str) -> str:
@@ -45,12 +58,14 @@ class EmbeddingCache:
         h = self.hash_text(text)
         with self._rw_lock:
             if h in self._memory_cache:
+                if isinstance(self._memory_cache, OrderedDict):
+                    self._memory_cache.move_to_end(h)
                 return self._memory_cache[h]
             disk_file = self.cache_dir / f"{h}.json"
             if disk_file.exists():
                 try:
                     vec = json.loads(disk_file.read_text(encoding="utf-8"))
-                    self._memory_cache[h] = vec
+                    self._put_memory(h, vec)
                     return vec
                 except Exception:
                     pass
@@ -59,7 +74,7 @@ class EmbeddingCache:
     def set(self, text: str, vector: list[float]) -> None:
         h = self.hash_text(text)
         with self._rw_lock:
-            self._memory_cache[h] = vector
+            self._put_memory(h, vector)
             disk_file = self.cache_dir / f"{h}.json"
             try:
                 disk_file.write_text(json.dumps(vector), encoding="utf-8")
@@ -133,7 +148,7 @@ class RateLimitedEmbeddings(Embeddings):
                 f"Embedding batch {batch_num}/{total_batches} ({len(batch)} chunks)..."
             )
 
-            max_retries = 5
+            max_retries = 2
             success = False
             for attempt in range(max_retries):
                 try:
@@ -164,8 +179,8 @@ class RateLimitedEmbeddings(Embeddings):
                             )
                             raise e
 
-                        # Extract suggested wait time if available, e.g. "retry in 37.55s" or "'retryDelay': '37s'"
-                        wait_time = 25.0 * (attempt + 1)
+                        # Extract suggested wait time, capped tightly so uploads fail fast instead of hitting 120s read timeout
+                        wait_time = 8.0 * (attempt + 1)
                         match = re.search(
                             r"(?:retry in|retrydelay['\":\s]+)([\d\.]+)",
                             err_str,
@@ -173,9 +188,10 @@ class RateLimitedEmbeddings(Embeddings):
                         )
                         if match:
                             try:
-                                wait_time = float(match.group(1)) + 2.0
+                                wait_time = float(match.group(1)) + 1.0
                             except ValueError:
                                 pass
+                        wait_time = min(12.0, max(2.0, wait_time))
 
                         logger.warning(
                             f"Google Embedding rate limit reached (429). Waiting {wait_time:.1f}s "
@@ -198,7 +214,7 @@ class RateLimitedEmbeddings(Embeddings):
         if cached is not None:
             return cached
 
-        max_retries = 4
+        max_retries = 2
         for attempt in range(max_retries):
             try:
                 vec = self.base_embeddings.embed_query(text)
@@ -218,7 +234,7 @@ class RateLimitedEmbeddings(Embeddings):
                             f"Failed to embed query after {max_retries} retries: {e}"
                         )
                         raise e
-                    wait_time = 15.0 * (attempt + 1)
+                    wait_time = 5.0 * (attempt + 1)
                     match = re.search(
                         r"(?:retry in|retrydelay['\":\s]+)([\d\.]+)",
                         err_str,
@@ -226,9 +242,10 @@ class RateLimitedEmbeddings(Embeddings):
                     )
                     if match:
                         try:
-                            wait_time = float(match.group(1)) + 2.0
+                            wait_time = float(match.group(1)) + 1.0
                         except ValueError:
                             pass
+                    wait_time = min(10.0, max(2.0, wait_time))
                     logger.warning(
                         f"Google Embedding rate limit on query. Retrying in {wait_time:.1f}s..."
                     )
@@ -250,11 +267,12 @@ class Embedder:
         base_model = GoogleGenerativeAIEmbeddings(
             model=settings.EMBEDDING_MODEL,
             google_api_key=settings.GOOGLE_API_KEY,
+            request_options={"timeout": 30},
         )
 
         self.embedding_model = RateLimitedEmbeddings(
             base_embeddings=base_model,
-            batch_size=20,
+            batch_size=10,
             delay_between_batches=0.35,
         )
 

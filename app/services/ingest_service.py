@@ -107,6 +107,7 @@ class IngestService:
                     paths,
                     session_id=session_id,
                     expires_at_epoch=expires_at_epoch,
+                    cleanup_existing=bool(len(newly_created_paths) < len(paths)),
                 )
             else:
                 result = await run_in_threadpool(self.pipeline.ingest, paths)
@@ -134,7 +135,18 @@ class IngestService:
                     p.unlink(missing_ok=True)
                 except Exception:
                     pass
+            err_lower = str(e).lower()
             logger.error(f"Ingestion failed with unexpected error: {e}")
+            if "429" in err_lower or "resource_exhausted" in err_lower or "quota" in err_lower or "rate limit" in err_lower:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Upstream embedding or vision API rate limit exceeded. Please wait a minute and retry.",
+                )
+            if "timeout" in err_lower or "timed out" in err_lower or "deadline" in err_lower:
+                raise HTTPException(
+                    status_code=504,
+                    detail="Document indexing timed out while contacting upstream AI/vector services. Please retry.",
+                )
             raise HTTPException(status_code=500, detail="Document ingestion failed.")
 
     def list_documents(self, session_id: Optional[str] = None) -> list[str]:

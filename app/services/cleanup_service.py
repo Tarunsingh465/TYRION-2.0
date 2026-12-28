@@ -3,14 +3,16 @@ from pathlib import Path
 import shutil
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from app.core.constants import BM25_FOLDER, UPLOAD_FOLDER
 from app.core.logger import get_logger
 from app.core.security import is_valid_session_id, safe_session_dir
 from app.retrieval.bm25 import BM25Manager
 from app.services.session_service import SessionService
-from app.vectorstore.pinecone import PineconeManager
+
+if TYPE_CHECKING:
+    from app.vectorstore.pinecone import PineconeManager
 
 logger = get_logger()
 
@@ -43,19 +45,23 @@ class CleanupService:
     def purge_session_storage(
         self,
         session_id: str,
-        vector_store: Optional[PineconeManager] = None,
+        vector_store: Optional["PineconeManager"] = None,
     ) -> None:
         """Immediately remove all uploads, BM25 index, and Pinecone vectors for session_id."""
         self.purge_local_session_files(session_id)
         try:
-            vs = vector_store or PineconeManager()
+            if vector_store is None:
+                from app.vectorstore.pinecone import PineconeManager
+                vs = PineconeManager()
+            else:
+                vs = vector_store
             vs.delete_by_session(session_id)
         except Exception as e:
             logger.warning(f"Could not delete Pinecone vectors for session {session_id}: {e}")
 
     def cleanup_expired_sessions(
         self,
-        vector_store: Optional[PineconeManager] = None,
+        vector_store: Optional["PineconeManager"] = None,
         force: bool = False,
     ) -> int:
         """
@@ -85,7 +91,11 @@ class CleanupService:
             # Sweep expired Pinecone vectors across all expired sessions in one filter delete
             if expired_ids or force:
                 try:
-                    vs = vector_store or PineconeManager()
+                    if vector_store is None:
+                        from app.vectorstore.pinecone import PineconeManager
+                        vs = PineconeManager()
+                    else:
+                        vs = vector_store
                     vs.delete_expired(int(now.timestamp()))
                 except Exception as e:
                     logger.debug(f"Pinecone TTL vector cleanup notice: {e}")
@@ -112,7 +122,7 @@ class CleanupService:
 
     def wipe_all_pinecone_and_active_storage(
         self,
-        vector_store: Optional[PineconeManager] = None,
+        vector_store: Optional["PineconeManager"] = None,
         include_local: bool = True,
         purge_db: bool = False,
     ) -> dict:
@@ -120,7 +130,11 @@ class CleanupService:
         Admin operation: delete EVERY indexed vector from Pinecone across all namespaces,
         and optionally synchronize local uploads/BM25 and DB session records.
         """
-        vs = vector_store or PineconeManager()
+        if vector_store is None:
+            from app.vectorstore.pinecone import PineconeManager
+            vs = PineconeManager()
+        else:
+            vs = vector_store
         pinecone_result = vs.wipe_all_vectors()
 
         removed_local_items = 0

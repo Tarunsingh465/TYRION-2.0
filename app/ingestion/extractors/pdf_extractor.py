@@ -5,6 +5,7 @@ PDF pages with little/no extractable text, extracts embedded images or renders t
 full page via PDFium (pypdfium2) and invokes multimodal vision / local OCR.
 """
 
+import gc
 import hashlib
 import io
 from pathlib import Path
@@ -98,12 +99,13 @@ class PdfExtractor:
         page_index: int,
         file_name: str,
         total_pages: int,
-        scale: float = 2.0,
+        scale: float = 1.5,
     ) -> List[Document]:
-        """Render a PDF page to a high-DPI PIL image using pypdfium2 and run Vision/OCR."""
+        """Render a PDF page via pypdfium2 and release bitmap/PIL buffers promptly."""
         page_num = page_index + 1
         pdfium_page = pdfium_doc[page_index]
         bitmap = None
+        pil_img = None
         try:
             bitmap = pdfium_page.render(scale=scale)
             pil_img = bitmap.to_pil()
@@ -119,22 +121,30 @@ class PdfExtractor:
                 except Exception:
                     pass
 
-        if self._is_blank_rendered_page(pil_img):
-            logger.debug(f"Skipping blank rendered PDF page {page_num} in '{file_name}'.")
-            return []
+        try:
+            if pil_img is None or self._is_blank_rendered_page(pil_img):
+                logger.debug(f"Skipping blank rendered PDF page {page_num} in '{file_name}'.")
+                return []
 
-        return self._extract_docs_from_pil(
-            pil_img=pil_img,
-            file_name=file_name,
-            page_num=page_num,
-            total_pages=total_pages,
-            doc_type="scanned_page_vision",
-            prompt_hint=(
-                f"Full rendered PDF page from '{file_name}', Page {page_num} of {total_pages}. "
-                "Transcribe all visible text, headings, course codes, modules, bullet points, and Markdown tables faithfully."
-            ),
-            image_index=1,
-        )
+            return self._extract_docs_from_pil(
+                pil_img=pil_img,
+                file_name=file_name,
+                page_num=page_num,
+                total_pages=total_pages,
+                doc_type="scanned_page_vision",
+                prompt_hint=(
+                    f"Full rendered PDF page from '{file_name}', Page {page_num} of {total_pages}. "
+                    "Transcribe all visible text, headings, course codes, modules, bullet points, and Markdown tables faithfully."
+                ),
+                image_index=1,
+            )
+        finally:
+            if pil_img is not None:
+                try:
+                    pil_img.close()
+                except Exception:
+                    pass
+            gc.collect()
 
     def extract(self, file_path: Path) -> List[Document]:
         file_path = Path(file_path)
@@ -202,28 +212,31 @@ class PdfExtractor:
                                 continue
 
                             pil_img = Image.open(io.BytesIO(img_data))
-                            is_dec, reason = self.preprocessor.is_decorative_or_ignorable(pil_img, img_data)
-                            if is_dec:
-                                logger.debug(f"Skipping decorative PDF image on page {page_num}: {reason}")
-                                continue
+                            try:
+                                is_dec, reason = self.preprocessor.is_decorative_or_ignorable(pil_img, img_data)
+                                if is_dec:
+                                    logger.debug(f"Skipping decorative PDF image on page {page_num}: {reason}")
+                                    continue
 
-                            img_hash = hashlib.sha256(img_data).hexdigest()
-                            if img_hash in seen_image_hashes:
-                                logger.debug(f"Skipping duplicate PDF image on page {page_num} (hash={img_hash[:8]}).")
-                                continue
-                            seen_image_hashes.add(img_hash)
+                                img_hash = hashlib.sha256(img_data).hexdigest()
+                                if img_hash in seen_image_hashes:
+                                    logger.debug(f"Skipping duplicate PDF image on page {page_num} (hash={img_hash[:8]}).")
+                                    continue
+                                seen_image_hashes.add(img_hash)
 
-                            img_docs = self._extract_docs_from_pil(
-                                pil_img=pil_img,
-                                file_name=file_path.name,
-                                page_num=page_num,
-                                total_pages=total_pages,
-                                doc_type="scanned_page_vision" if is_scanned_page else "pdf_embedded_diagram",
-                                prompt_hint=f"PDF embedded image from {file_path.name}, Page {page_num}",
-                                image_index=img_idx + 1,
-                            )
-                            documents.extend(img_docs)
-                            page_visual_docs_added += len(img_docs)
+                                img_docs = self._extract_docs_from_pil(
+                                    pil_img=pil_img,
+                                    file_name=file_path.name,
+                                    page_num=page_num,
+                                    total_pages=total_pages,
+                                    doc_type="scanned_page_vision" if is_scanned_page else "pdf_embedded_diagram",
+                                    prompt_hint=f"PDF embedded image from {file_path.name}, Page {page_num}",
+                                    image_index=img_idx + 1,
+                                )
+                                documents.extend(img_docs)
+                                page_visual_docs_added += len(img_docs)
+                            finally:
+                                pil_img.close()
                         except Exception as e:
                             logger.warning(f"Could not analyze embedded image {img_idx + 1} on page {page_num}: {e}")
 

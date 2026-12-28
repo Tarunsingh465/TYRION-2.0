@@ -82,15 +82,22 @@ class GeminiVisionProvider(BaseVisionProvider):
         self.timeout_seconds = getattr(settings, "VISION_TIMEOUT_SECONDS", 60)
         self._client = None
 
-        if self.api_key:
+        if self.api_key and settings.ALLOW_CLOUD_VISION_PROCESSING:
+            self._ensure_client()
+        elif not self.api_key:
+            logger.warning("GOOGLE_API_KEY is not set. Cloud vision processing will be disabled.")
+        else:
+            logger.info("GeminiVisionProvider initialized in lazy/disabled mode (ALLOW_CLOUD_VISION_PROCESSING=False).")
+
+    def _ensure_client(self):
+        if self._client is None and self.api_key:
             try:
                 from google import genai
                 self._client = genai.Client(api_key=self.api_key)
                 logger.info(f"GeminiVisionProvider initialized with model '{self.model_name}'.")
             except Exception as e:
                 logger.warning(f"Failed to initialize google.genai Client: {e}")
-        else:
-            logger.warning("GOOGLE_API_KEY is not set. Cloud vision processing will be disabled.")
+        return self._client
 
     def analyze_image(
         self,
@@ -102,7 +109,7 @@ class GeminiVisionProvider(BaseVisionProvider):
         meta["provider"] = "gemini"
         meta["model"] = self.model_name
 
-        if not self.api_key or not self._client:
+        if not self.api_key:
             logger.warning("Cloud vision requested but GOOGLE_API_KEY is missing. Falling back.")
             return VisionExtractionResult(
                 processing_status="cloud_disabled",
@@ -115,6 +122,13 @@ class GeminiVisionProvider(BaseVisionProvider):
             return VisionExtractionResult(
                 processing_status="cloud_disabled",
                 visual_description="Cloud image analysis is disabled by local privacy policy (ALLOW_CLOUD_VISION_PROCESSING=False).",
+                metadata=meta,
+            )
+
+        if not self._ensure_client():
+            return VisionExtractionResult(
+                processing_status="cloud_disabled",
+                visual_description="Cloud vision client unavailable.",
                 metadata=meta,
             )
 
@@ -187,7 +201,7 @@ class GeminiVisionProvider(BaseVisionProvider):
                         # Extract suggested retry-after if available
                         match = re.search(r"(?:retry in|retrydelay['\":\s]+)([\d\.]+)", str(e), re.IGNORECASE)
                         wait_delay = float(match.group(1)) + 1.0 if match else (2 ** attempt) + random.uniform(0.5, 2.0)
-                        wait_delay = min(45.0, max(2.0, wait_delay))
+                        wait_delay = min(12.0, max(2.0, wait_delay))
                         logger.info(f"Applying exponential jitter backoff: sleeping {wait_delay:.1f}s...")
                         time.sleep(wait_delay)
                     else:
