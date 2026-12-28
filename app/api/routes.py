@@ -1,4 +1,5 @@
-from typing import List, Optional
+import threading
+from typing import Any, Callable, List, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
 
@@ -11,31 +12,92 @@ from app.core.security import (
 )
 from app.schemas.request import ChatRequest, SessionStartRequest
 from app.schemas.response import ChatResponse
-from app.services.chat_service import ChatService
-from app.services.cleanup_service import CleanupService
-from app.services.ingest_service import IngestService
-from app.services.session_service import SessionContext, SessionService
-from app.vision.quota_manager import get_quota_manager
 
 router = APIRouter(
     prefix="/api/v1",
     tags=["RAG API"],
 )
 
-ingest_service = IngestService()
-chat_service = ChatService()
-quota_manager = get_quota_manager()
-session_service = SessionService()
-cleanup_service = CleanupService(session_service=session_service)
+
+class _LazyServiceProxy:
+    """
+    Thread-safe lazy proxy that defers heavy ML/Pinecone/Vision/DB imports and
+    initialization until first actual use so uvicorn binds and serves /health immediately.
+    """
+
+    def __init__(self, factory: Callable[[], Any]):
+        object.__setattr__(self, "_factory", factory)
+        object.__setattr__(self, "_instance", None)
+        object.__setattr__(self, "_lock", threading.Lock())
+
+    def _get(self) -> Any:
+        inst = object.__getattribute__(self, "_instance")
+        if inst is None:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                inst = object.__getattribute__(self, "_instance")
+                if inst is None:
+                    inst = object.__getattribute__(self, "_factory")()
+                    object.__setattr__(self, "_instance", inst)
+        return inst
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._get(), name, value)
 
 
-async def require_session(
+def _build_ingest_service():
+    from app.services.ingest_service import IngestService
+    return IngestService()
+
+
+def _build_chat_service():
+    from app.services.chat_service import ChatService
+    return ChatService()
+
+
+def _build_quota_manager():
+    from app.vision.quota_manager import get_quota_manager
+    return get_quota_manager()
+
+
+def _build_session_service():
+    from app.services.session_service import SessionService
+    return SessionService()
+
+
+def _build_cleanup_service():
+    from app.services.cleanup_service import CleanupService
+    return CleanupService(session_service=session_service._get())
+
+
+ingest_service = _LazyServiceProxy(_build_ingest_service)
+chat_service = _LazyServiceProxy(_build_chat_service)
+quota_manager = _LazyServiceProxy(_build_quota_manager)
+session_service = _LazyServiceProxy(_build_session_service)
+cleanup_service = _LazyServiceProxy(_build_cleanup_service)
+
+
+def _trigger_background_cleanup() -> None:
+    """Fire-and-forget throttled TTL cleanup without blocking requests or /health."""
+    def _worker():
+        try:
+            cleanup_service.cleanup_expired_sessions()
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name="ttl-cleanup", daemon=True).start()
+
+
+def require_session(
     request: Request,
     x_session_id: Optional[str] = Header(default=None, alias="X-Session-ID"),
     x_session_token: Optional[str] = Header(default=None, alias="X-Session-Token"),
     _: None = Depends(verify_backend_api_key),
-) -> SessionContext:
-    """Validate per-visitor session credentials and enforce rate limiting."""
+):
+    """Validate per-visitor session credentials and enforce rate limiting (threadpool)."""
     client_ip = extract_client_ip(request)
     rate_limiter.check(f"api:{client_ip}", settings.RATE_LIMIT_REQUESTS_PER_MINUTE)
     return session_service.validate_session(x_session_id, x_session_token)
@@ -49,13 +111,14 @@ async def require_session(
     "/session/start",
     summary="Start Isolated Private Session",
 )
-async def start_session(
+def start_session(
     request: Request,
     payload: SessionStartRequest | None = None,
     _: None = Depends(verify_backend_api_key),
 ):
     """
     Create an isolated per-visitor RAG session and log client IP/device metadata.
+    Runs in FastAPI's worker threadpool so synchronous DB calls never block /health.
     """
     body_ip = payload.ip_address if payload else None
     client_ip = extract_client_ip(request, body_ip=body_ip)
@@ -64,11 +127,7 @@ async def start_session(
     user_agent = (payload.user_agent if payload and payload.user_agent else None) or request.headers.get("user-agent", "")
     timezone_str = payload.timezone if payload and payload.timezone else ""
 
-    # Run throttled TTL cleanup in the background of session creation
-    try:
-        cleanup_service.cleanup_expired_sessions(vector_store=ingest_service.pipeline.vector_store)
-    except Exception:
-        pass
+    _trigger_background_cleanup()
 
     return session_service.create_session(
         ip_address=client_ip,
@@ -87,7 +146,7 @@ async def start_session(
 )
 async def upload_documents(
     files: List[UploadFile] = File(...),
-    session: SessionContext = Depends(require_session),
+    session=Depends(require_session),
 ):
     """
     Upload one or more documents into the caller's isolated session workspace.
@@ -95,10 +154,7 @@ async def upload_documents(
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
 
-    try:
-        cleanup_service.cleanup_expired_sessions(vector_store=ingest_service.pipeline.vector_store)
-    except Exception:
-        pass
+    _trigger_background_cleanup()
 
     return await ingest_service.ingest_documents(
         files,
@@ -111,8 +167,8 @@ async def upload_documents(
     "/documents",
     summary="List Uploaded Documents",
 )
-async def list_documents(
-    session: SessionContext = Depends(require_session),
+def list_documents(
+    session=Depends(require_session),
 ):
     docs = ingest_service.list_documents(session_id=session.session_id)
     details = ingest_service.list_document_details(session_id=session.session_id)
@@ -128,8 +184,8 @@ async def list_documents(
     "/documents",
     summary="Delete All Documents in Session",
 )
-async def delete_all_documents(
-    session: SessionContext = Depends(require_session),
+def delete_all_documents(
+    session=Depends(require_session),
 ):
     count = ingest_service.delete_all_documents(session_id=session.session_id)
     return {
@@ -142,9 +198,9 @@ async def delete_all_documents(
     "/documents/{document_name}",
     summary="Delete Document",
 )
-async def delete_document(
+def delete_document(
     document_name: str,
-    session: SessionContext = Depends(require_session),
+    session=Depends(require_session),
 ):
     success = ingest_service.delete_document(document_name, session_id=session.session_id)
     if not success:
@@ -165,7 +221,7 @@ async def delete_document(
     "/vision/budget",
     summary="Get Vision & Embedding API Quota and Budget Statistics",
 )
-async def get_vision_budget(
+def get_vision_budget(
     _: None = Depends(verify_backend_api_key),
 ):
     """
@@ -188,9 +244,9 @@ async def get_vision_budget(
     response_model=ChatResponse,
     summary="Chat with RAG Assistant",
 )
-async def chat(
+def chat(
     request: ChatRequest,
-    session: SessionContext = Depends(require_session),
+    session=Depends(require_session),
 ):
     return chat_service.chat(
         question=request.question,
@@ -211,7 +267,7 @@ async def chat(
     "/admin/pinecone/stats",
     summary="Admin: Inspect Pinecone Vector Counts",
 )
-async def admin_pinecone_stats(
+def admin_pinecone_stats(
     _: None = Depends(verify_admin_api_key),
 ):
     return ingest_service.pipeline.vector_store.get_index_stats()
@@ -221,7 +277,7 @@ async def admin_pinecone_stats(
     "/admin/pinecone",
     summary="Admin: Wipe All Vectors From Pinecone",
 )
-async def admin_wipe_pinecone(
+def admin_wipe_pinecone(
     include_local: bool = True,
     purge_db: bool = False,
     _: None = Depends(verify_admin_api_key),

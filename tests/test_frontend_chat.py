@@ -277,7 +277,7 @@ class TestFrontendSidebarLayout(unittest.TestCase):
             self.assertIn("No documents uploaded yet.", at.sidebar.info[0].value)
 
     def test_sidebar_offline_backend_state(self):
-        """Verify backend offline warning does not duplicate sidebar sections."""
+        """Verify offline bar shows Wake/Retry button while sidebar stays clean without duplicate button."""
         def mock_get_offline(url, *args, **kwargs):
             raise requests.exceptions.ConnectionError("Connection refused")
 
@@ -292,6 +292,10 @@ class TestFrontendSidebarLayout(unittest.TestCase):
                 len([m for m in at.sidebar.markdown if "#### 📂 Upload & Ingest" in m.value]), 1
             )
             self.assertTrue(any("Backend Offline" in w.value for w in at.sidebar.warning))
+            # Wake button must be moved out of the sidebar and placed next to the main offline bar
+            self.assertFalse(any(b.key == "wake_backend_btn" for b in at.sidebar.button))
+            self.assertEqual(len([b for b in at.button if b.key == "wake_backend_btn"]), 1)
+            self.assertTrue(any('<div class="offline-alert-bar">' in m.value for m in at.markdown))
 
     def test_sidebar_clear_chat_history_action(self):
         """Verify clicking Clear Chat History clears messages without duplicating sidebar elements."""
@@ -459,7 +463,7 @@ class TestFrontendCloudBackendConfig(unittest.TestCase):
         self.assertNotIn("https://tyrion-api.onrender.com/api/v1/api/v1/documents", captured_urls)
 
     def test_remote_offline_shows_wake_button_and_triggers_retry(self):
-        """Verify remote offline state renders Wake / Retry Backend button and retries health."""
+        """Verify remote offline state renders Wake / Retry Backend next to offline bar (not sidebar) and retries health."""
         calls = []
 
         def mock_get(url, *args, **kwargs):
@@ -489,13 +493,33 @@ class TestFrontendCloudBackendConfig(unittest.TestCase):
              patch("requests.get", side_effect=mock_get), \
              patch("requests.post", side_effect=mock_post):
             at = AppTest.from_file(APP_PATH).run()
-            wake_btns = [b for b in at.sidebar.button if b.key == "wake_backend_btn"]
-            self.assertEqual(len(wake_btns), 1, "Remote offline sidebar must expose Wake / Retry Backend button.")
+            self.assertFalse(
+                any(b.key == "wake_backend_btn" for b in at.sidebar.button),
+                "Wake / Retry Backend button must not remain in sidebar.",
+            )
+            wake_btns = [b for b in at.button if b.key == "wake_backend_btn"]
+            self.assertEqual(len(wake_btns), 1, "Remote offline bar must expose Wake / Retry Backend button.")
+            self.assertTrue(any("tyrion-api.onrender.com" in m.value and '<div class="offline-alert-bar">' in m.value for m in at.markdown))
             self.assertTrue(any("Backend Offline" in w.value for w in at.sidebar.warning))
 
             at2 = wake_btns[0].click().run()
             self.assertEqual(at2.error, [])
             self.assertTrue(any(timeout and timeout >= 60.0 for _, timeout in calls))
+            self.assertFalse(any('<div class="offline-alert-bar">' in m.value for m in at2.markdown))
+
+    def test_remote_offline_wake_failure_shows_retry_warning(self):
+        """Verify clicking Wake / Retry Backend while still unreachable shows a clean warning."""
+        def mock_get_always_down(url, *args, **kwargs):
+            raise ConnectionError("Still waking")
+
+        with patch.dict(os.environ, {"BACKEND_URL": "https://tyrion-api.onrender.com"}), \
+             patch("requests.get", side_effect=mock_get_always_down):
+            at = AppTest.from_file(APP_PATH).run()
+            wake_btn = [b for b in at.button if b.key == "wake_backend_btn"][0]
+            at2 = wake_btn.click().run()
+            self.assertTrue(any("did not respond yet" in w.value for w in at2.warning))
+            self.assertTrue(any('<div class="offline-alert-bar">' in m.value for m in at2.markdown))
+            self.assertFalse(any(b.key == "wake_backend_btn" for b in at2.sidebar.button))
 
     def test_frontend_sends_session_and_backend_headers_and_escapes_xss(self):
         """Verify frontend sends X-Session-ID, X-Session-Token, X-Backend-Key and escapes malicious filenames."""

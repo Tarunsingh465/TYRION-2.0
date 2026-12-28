@@ -62,8 +62,13 @@ def _create_db_engine(db_url: str) -> Engine:
 
         return engine
 
+    connect_args: dict = {}
+    if db_url.startswith(("postgresql+", "mysql+")):
+        connect_args["connect_timeout"] = 10
+
     return create_engine(
         db_url,
+        connect_args=connect_args,
         pool_pre_ping=True,
         pool_recycle=300,
         future=True,

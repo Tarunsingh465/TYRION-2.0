@@ -75,6 +75,79 @@ section[data-testid="stMain"] div.block-container {
     color: #ef4444;
 }
 
+/* =========================================================
+   Inline Offline Alert Bar & Paired Wake / Retry Button
+   ========================================================= */
+div[data-testid="stHorizontalBlock"]:has(.offline-alert-bar) {
+    align-items: center !important;
+    margin-bottom: 0.35rem !important;
+}
+
+.offline-alert-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+    font-size: 0.88rem;
+    line-height: 1.4;
+}
+
+.offline-alert-bar code {
+    background: rgba(0, 0, 0, 0.28);
+    color: #fecaca;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.82rem;
+}
+
+.offline-alert-icon {
+    font-size: 1rem;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+div.st-key-wake_backend_btn {
+    margin: 0 !important;
+}
+
+div.st-key-wake_backend_btn button {
+    min-height: 46px !important;
+    padding: 0.55rem 0.9rem !important;
+    border-radius: 10px !important;
+    background: rgba(239, 68, 68, 0.18) !important;
+    border: 1px solid rgba(239, 68, 68, 0.48) !important;
+    color: #fee2e2 !important;
+    font-size: 0.86rem !important;
+    font-weight: 600 !important;
+    white-space: nowrap !important;
+    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+div.st-key-wake_backend_btn button:hover {
+    background: rgba(239, 68, 68, 0.32) !important;
+    border-color: #f87171 !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(239, 68, 68, 0.28) !important;
+}
+
+div.st-key-wake_backend_btn button:active {
+    transform: translateY(0);
+    background: rgba(239, 68, 68, 0.42) !important;
+}
+
+div.st-key-wake_backend_btn button p,
+div.st-key-wake_backend_btn button span {
+    color: inherit !important;
+    font-weight: 600 !important;
+    white-space: nowrap !important;
+}
+
 /* Green Pulsing Blinker Dot */
 .blinker-online {
     width: 9px;

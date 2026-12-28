@@ -366,8 +366,18 @@ def format_source_card(source: dict) -> str:
 
 # Check live health (use longer timeout when user explicitly clicks Wake / Retry Backend)
 if st.session_state.get("wake_backend_btn"):
-    with st.spinner("Waking up cloud backend (~30–60s)..."):
-        is_online = check_backend_status(timeout_seconds=65.0)
+    wake_spinner = (
+        "Waking up cloud backend (~30–60s)..."
+        if IS_REMOTE_BACKEND
+        else "Retrying backend connection..."
+    )
+    with st.spinner(wake_spinner):
+        is_online = check_backend_status(timeout_seconds=65.0 if IS_REMOTE_BACKEND else 5.0)
+    if is_online:
+        st.session_state.pop("_wake_retry_failed", None)
+        st.toast("Backend is back online!", icon="✅")
+    else:
+        st.session_state["_wake_retry_failed"] = True
 else:
     is_online = check_backend_status()
 status_text = "ONLINE" if is_online else "OFFLINE"
@@ -583,10 +593,6 @@ def render_sidebar(is_online: bool) -> None:
                 st.warning("Backend Offline (unable to load documents)")
         else:
             st.warning("⚠️ Backend Offline")
-            if IS_REMOTE_BACKEND:
-                st.caption("Cloud backend sleeping after inactivity? Wake it up (~30–60s cold start):")
-                if st.button("🔄 Wake / Retry Backend", key="wake_backend_btn", use_container_width=True):
-                    st.warning("Backend did not respond yet. Please try again in a few seconds.")
 
         st.divider()
 
@@ -682,10 +688,42 @@ tab_chat, tab_eval = st.tabs(["💬 Industrial Intelligence Chat", "📊 Evaluat
 # =========================================================
 with tab_chat:
     if not is_online:
-        st.error(
-            "⚠️ **Backend Offline:** The FastAPI server is currently unreachable on `127.0.0.1:8000`. "
-            "Please verify the backend server is running (`python run.py`)."
+        backend_display = html.escape(
+            BACKEND_BASE_URL.removeprefix("https://").removeprefix("http://")
         )
+        if IS_REMOTE_BACKEND:
+            offline_bar_html = (
+                f'<div class="offline-alert-bar">'
+                f'<span class="offline-alert-icon">⚠️</span>'
+                f'<span><b>Backend Offline:</b> Cloud FastAPI server on <code>{backend_display}</code> '
+                f'is unreachable or sleeping (~30–60s cold start).</span>'
+                f'</div>'
+            )
+        else:
+            offline_bar_html = (
+                f'<div class="offline-alert-bar">'
+                f'<span class="offline-alert-icon">⚠️</span>'
+                f'<span><b>Backend Offline:</b> The FastAPI server is currently unreachable on '
+                f'<code>{backend_display}</code>. Verify it is running (<code>python run.py</code>).</span>'
+                f'</div>'
+            )
+
+        col_offline_msg, col_offline_btn = st.columns(
+            [3.9, 1.3],
+            gap="small",
+            vertical_alignment="center",
+        )
+        with col_offline_msg:
+            st.markdown(offline_bar_html, unsafe_allow_html=True)
+        with col_offline_btn:
+            st.button(
+                "🔄 Wake / Retry Backend",
+                key="wake_backend_btn",
+                use_container_width=True,
+                help="Check backend health and wake a sleeping cloud server",
+            )
+        if st.session_state.pop("_wake_retry_failed", False):
+            st.warning("Backend did not respond yet. Please try again in a few seconds.")
 
     # 1. Independent Scrollable Conversation Container
     chat_container = st.container(height=480, border=False, key="chat_history_container")
@@ -852,9 +890,9 @@ with tab_chat:
                 with st.chat_message("assistant"):
                     if not is_online:
                         offline_msg = (
-                            "⚠️ Cannot generate response: The remote FastAPI backend is offline or waking up from free-tier sleep. Click **Wake / Retry Backend** in the sidebar (~30–60s) and try again."
+                            "⚠️ Cannot generate response: The remote FastAPI backend is offline or waking up from free-tier sleep. Click **Wake / Retry Backend** next to the offline bar above (~30–60s) and try again."
                             if IS_REMOTE_BACKEND
-                            else "⚠️ Cannot generate response: The FastAPI backend is currently OFFLINE. Please start the server (`python run.py`)."
+                            else "⚠️ Cannot generate response: The FastAPI backend is currently OFFLINE. Start the server (`python run.py`) and click **Wake / Retry Backend** above."
                         )
                         st.error(offline_msg)
                         st.session_state.messages.append({"role": "assistant", "content": offline_msg})

@@ -3,6 +3,7 @@ import shutil
 from typing import Optional
 
 from fastapi import HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.constants import MAX_FILE_SIZE_MB, UPLOAD_FOLDER
@@ -101,17 +102,22 @@ class IngestService:
 
         try:
             if session_id is not None:
-                result = self.pipeline.ingest(
+                result = await run_in_threadpool(
+                    self.pipeline.ingest,
                     paths,
                     session_id=session_id,
                     expires_at_epoch=expires_at_epoch,
                 )
             else:
-                result = self.pipeline.ingest(paths)
+                result = await run_in_threadpool(self.pipeline.ingest, paths)
 
             if session_id:
                 svc = getattr(self, "session_service", None) or SessionService()
-                svc.log_documents(session_id, result.get("document_records", []))
+                await run_in_threadpool(
+                    svc.log_documents,
+                    session_id,
+                    result.get("document_records", []),
+                )
 
             return result
         except ValueError as e:

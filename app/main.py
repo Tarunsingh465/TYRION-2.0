@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import threading
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,23 +7,34 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
 from app.core.config import settings
 from app.core.logger import get_logger
-from app.db.database import init_db
-from app.services.cleanup_service import CleanupService
 
 logger = get_logger()
+
+
+def _run_startup_maintenance() -> None:
+    """Initialize DB schema and sweep expired sessions off the main event loop."""
+    try:
+        from app.db.database import init_db
+        from app.services.cleanup_service import CleanupService
+
+        init_db()
+        CleanupService().cleanup_expired_sessions(force=False)
+    except Exception as e:
+        logger.warning(f"Startup DB/TTL initialization notice: {e}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Application startup and shutdown events.
+    Heavy DB/TTL checks run in a background daemon thread so /health responds immediately.
     """
     logger.info("Starting RAG FastAPI Application...")
-    try:
-        init_db()
-        CleanupService().cleanup_expired_sessions(force=True)
-    except Exception as e:
-        logger.warning(f"Startup DB/TTL initialization notice: {e}")
+    threading.Thread(
+        target=_run_startup_maintenance,
+        name="startup-maintenance",
+        daemon=True,
+    ).start()
 
     yield
 
@@ -75,7 +87,7 @@ async def root():
     }
 
 
-@app.get("/health", tags=["System"])
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
 async def health():
     return {
         "status": "online",
